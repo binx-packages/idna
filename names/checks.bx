@@ -309,8 +309,9 @@ type Rules {
   private fn pass(self, name: String, got: Reading) -> ! {
     match got.problems.first() {
       some(first) -> {
-        // The label as it was given, in small letters.
-        var items = self.unmapped ? as_they_are(name) : prepared(name)
+        // The label as it was given, in small letters. Mapping can add a dot, so the
+        // labels are counted after it.
+        var items = self.settings & codes.RAW != 0 ? as_they_are(name) : prepared(name)
         items = self.no_dots ? without_dots(items) : items
         say(text_of(items), got.text, first)
       }

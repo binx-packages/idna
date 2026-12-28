@@ -108,7 +108,10 @@ fn test_what_a_failure_says() {
   assert_eq(message(idna.to_ascii("a_b.ca")), "idna: \"a_b\" has a sign that a name can't have")
   assert_eq(message(idna.to_ascii("Caf_é.ca")), "idna: \"caf_é\" has a sign that a name can't have")
   assert_eq(message(idna.rules("strict").without_leading_dots().to_ascii("..a_é.ca")), "idna: \"a_é\" has a sign that a name can't have")
-  assert_eq(message(idna.rules("registration").to_ascii("a_É.ca")), "idna: \"a_É\" has a sign that a name can't have")
+  assert_eq(message(idna.rules("registration").to_ascii("a_É.ca")), "idna: \"a_é\" has a sign that a name can't have")
+  // `。` becomes a dot: there's one label more than in the name as it came.
+  assert_eq(message(idna.rules("registration").to_ascii("cafe。a_b")), "idna: \"a_b\" has a sign that a name can't have")
+  assert_eq(message(idna.rules("punycode").to_unicode("ca.xn--caf-")), "idna: \"xn--caf-\" begins with xn-- and isn't punycode")
   assert_eq(message(idna.to_ascii("ca.xn--e-xbb")), "idna: \"xn--e-xbb\" has an accent apart from its letter")
   assert_eq(message(idna.to_ascii("{"é".repeat(80)}_.ca")), "idna: a label has a sign that a name can't have")
   assert_eq(message(idna.rules("registration").to_ascii("CAFÉ.ca")), "idna: this name isn't written as the DNS has it, which is \"xn--caf-dma.ca\"")

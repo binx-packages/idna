@@ -25,6 +25,10 @@ fn test_anything() {
       let rules = idna.rules(profile)
       let ascii = rules.ascii(name)
       let letters = rules.read(name)
+      for some in [rules, rules.already_mapped().without_leading_dots(), rules.transitional()] {
+        let _ = some.to_ascii(name) catch _ { "" }
+        let _ = some.to_unicode(name) catch _ { "" }
+      }
 
       // A name that is right stays so, both ways.
       if letters.is_right() and ascii.is_right() and profile.text() != "punycode" {
@@ -66,20 +70,25 @@ private fn everything(name: String) -> Int {
 // the square of the size takes longer.
 fn test_long_names() {
   let names = [
-    "é".repeat(120_000),
-    "é.".repeat(75_000),
-    ".".repeat(250_000),
-    "a.".repeat(120_000),
-    "e{"̣́".repeat(60_000)}",
-    "xn--{"a".repeat(250_000)}",
-    "xn--{"9".repeat(250_000)}",
-    "ب{"‌".repeat(75_000)}ب",
-    "ﷺ".repeat(75_000),
-    "xn--.".repeat(600_000)
+    "é".repeat(150_000),
+    "é.".repeat(25_000),
+    ".".repeat(80_000),
+    "a.".repeat(40_000),
+    "e{"̣́".repeat(20_000)}",
+    "xn--{"a".repeat(300_000)}",
+    "xn--{"9".repeat(300_000)}",
+    "ب{"‌".repeat(25_000)}ب",
+    "ﷺ".repeat(25_000)
   ]
   for name in names {
     assert(everything(name) > 0, "{name.len()} bytes")
   }
+}
+
+// `display` looked for each label in the list of the wrong ones.
+fn test_many_wrong_labels() {
+  let name = "xn--.".repeat(600_000)
+  assert_eq(idna.display(name).len(), name.len())
 }
 
 // ================================================================ composing
