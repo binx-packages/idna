@@ -1,0 +1,25 @@
+/*
+  newest_list: the parts of names, with a public suffix list from a file, for a
+  program that keeps its own copy up to date.
+
+    curl -o list.dat https://publicsuffix.org/list/public_suffix_list.dat
+    binx run newest_list.bx list.dat www.cafe.qc.ca
+*/
+
+import fs
+import idna
+import os
+
+fn main() -> ! {
+  let args = os.args()
+  if args.len() < 2 {
+    print("binx run newest_list.bx list.dat www.cafe.qc.ca")
+    return
+  }
+  let list = idna.suffix_list(fs.read(args[0]))
+  print("version {list.version}")
+  for name in args.slice(1, args.len()) {
+    let parts = list.parts(name)
+    print("{name}: suffix {parts.suffix}, registered {parts.registrable}, before it {parts.before}")
+  }
+}

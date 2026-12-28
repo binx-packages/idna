@@ -1,0 +1,43 @@
+/*
+  links: the names in a message, as a person should see them. Each one that looks
+  like a name of ours, or that isn't right, gets a warning.
+
+    binx run links.bx
+*/
+
+import idna
+
+let OURS = ["cafe-saint-denis.example", "paypal.com"]
+
+let LINKS = [
+  "cafe-saint-denis.example",
+  "cаfe-saint-denis.example",
+  "xn--aypal-uye.com",
+  "paypa1.com",
+  "forêt-boréale.qc.ca",
+  "пример.испытание",
+  "caf_é.example"
+]
+
+// What to say about a name; "" for nothing.
+fn warning(name: String) -> String {
+  let ascii = idna.to_ascii(name) catch e {
+    return e.message
+  }
+  for ours in OURS {
+    if idna.looks_like(name, ours) {
+      return "looks like {ours}, and is {ascii}"
+    }
+  }
+  if not idna.mixing(name).within("high") {
+    return "mixes {idna.alphabets(name).join(" and ")}"
+  }
+  ""
+}
+
+fn main() {
+  for name in LINKS {
+    let site = idna.registrable(name) catch _ { "?" }
+    print("{idna.display(name).pad_right(38, " ")} site {idna.display(site).pad_right(38, " ")} {warning(name)}")
+  }
+}

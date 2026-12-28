@@ -1,0 +1,73 @@
+idna, a BinX package
+Copyright 2026 Israel Pereira and the BinX contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE),
+except the file tables/suffixes.bx (see below).
+
+The code is the package's own, written from the standards: UTS #46, UTS #39,
+RFC 3492, RFC 5892 and RFC 5893.
+
+This product includes data of others.
+
+1. The public suffix list
+
+tables/suffixes.bx is made from the public suffix list (https://publicsuffix.org),
+by tools/suffixes.py. That file is subject to the terms of the Mozilla Public
+License, v. 2.0: https://mozilla.org/MPL/2.0/. The list itself, its source form,
+is at https://publicsuffix.org/list/public_suffix_list.dat.
+
+tests/data/psl_tests.txt is the list's own test, which its authors dedicated to
+the public domain. Some names in tests/data/names.txt are from the list.
+
+2. Unicode
+
+tables/names.bx, tables/looks.bx, tests/data/characters.txt and
+tests/data/IdnaTestV2.txt come from the Unicode Character Database and from the
+data files of UTS #46 and UTS #39 (Unicode 18.0.0). That data is distributed
+under the Unicode License V3:
+
+  UNICODE LICENSE V3
+
+  COPYRIGHT AND PERMISSION NOTICE
+
+  Copyright © 1991-2026 Unicode, Inc.
+
+  NOTICE TO USER: Carefully read the following legal agreement. BY
+  DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+  SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+  TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+  DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+  Permission is hereby granted, free of charge, to any person obtaining a
+  copy of data files and any associated documentation (the "Data Files") or
+  software and any associated documentation (the "Software") to deal in the
+  Data Files or Software without restriction, including without limitation
+  the rights to use, copy, modify, merge, publish, distribute, and/or sell
+  copies of the Data Files or Software, and to permit persons to whom the
+  Data Files or Software are furnished to do so, provided that either (a)
+  this copyright and permission notice appear with all copies of the Data
+  Files or Software, or (b) this copyright and permission notice appear in
+  associated Documentation.
+
+  THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+  KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+  THIRD PARTY RIGHTS.
+
+  IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+  BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+  OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+  WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+  ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+  FILES OR SOFTWARE.
+
+  Except as contained in this notice, the name of a copyright holder shall
+  not be used in advertising or otherwise to promote the sale, use or other
+  dealings in these Data Files or Software without prior written
+  authorization of the copyright holder.
+
+3. Answers of other programs
+
+tests/data/go.txt and tests/data/rust.txt were written by the programs in
+tools/compare, which use golang.org/x/net and the Rust crates idna, publicsuffix
+and unicode-security. None of their code is in this package.

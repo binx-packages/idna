@@ -1,0 +1,6 @@
+{
+  "name": "idna_examples",
+  "dependencies": {
+    "idna": ".."
+  }
+}
