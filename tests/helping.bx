@@ -1,0 +1,27 @@
+/*
+  helping: what several tests use.
+*/
+
+import fs
+import math
+
+// The lines of a file of tests/data, without comments, each cut at its
+// semicolons or tabs.
+fn cases(name: String, cut: String) -> List[List[String]]! {
+  var out: List[List[String]] = []
+  for line in fs.lines("tests/data/{name}") {
+    if line != "" and not line.starts_with("#") {
+      var cells: List[String] = []
+      for cell in line.split(cut) {
+        cells.push(cut == ";" ? cell.trim() : cell)
+      }
+      out.push(cells)
+    }
+  }
+  out
+}
+
+// A number from 0 up to `n`, not included. It follows `binx test --seed`.
+fn random(n: Int) -> Int {
+  (math.random() * n.to_float()).to_int() ?? 0
+}

@@ -1,0 +1,10 @@
+[package]
+name = "compare"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+idna = "1.1"
+publicsuffix = "2.3"
+unicode-security = "0.1"

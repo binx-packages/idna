@@ -1,0 +1,131 @@
+/*
+  What the Rust crates `idna`, `publicsuffix` and `unicode-security` answer for
+  15,000 made-up names (tools/compare).
+*/
+
+import fs
+import idna
+
+private fn told(answer: String!) -> String {
+  answer catch _ { "!" }
+}
+
+// The answers of one column against ours, the first 25 that differ.
+private fn compare(column: Int, ours: fn(String) -> String) -> ! {
+  compare_when(column, fn(_) => true, ours)
+}
+
+private fn compare_when(column: Int, wanted: fn(String) -> Bool, ours: fn(String) -> String) -> ! {
+  let names = fs.read("tests/data/names.txt").split("\n")
+  let answers = fs.read("tests/data/rust.txt").split("\n")
+  var wrong: List[String] = []
+  for i in 0..names.len() {
+    if names[i] == "" or not wanted(names[i]) {
+      continue
+    }
+    let theirs = answers[i].split("\t")[column]
+    let got = ours(names[i])
+    if got != theirs {
+      wrong.push("{names[i]}: {got}, not {theirs}")
+    }
+  }
+  assert(names.len() > 5000, "{names.len()}")
+  assert(wrong.len() == 0, "{wrong.len()} differ:\n{wrong.slice(0, wrong.len() < 25 ? wrong.len() : 25).join("\n")}")
+}
+
+fn test_strict() -> ! {
+  compare(0, fn(name) => told(idna.rules("strict").to_ascii(name)))
+}
+
+fn test_lookup() -> ! {
+  compare(1, fn(name) => told(idna.to_ascii(name)))
+}
+
+fn test_hyphens_inside() -> ! {
+  let rules = idna.rules("strict").hyphens("inside").lengths("any")
+  compare(2, fn(name) => told(rules.to_ascii(name)))
+}
+
+fn test_browser() -> ! {
+  compare(3, fn(name) => told(idna.rules("browser").to_ascii(name)))
+}
+
+fn test_browser_letters() -> ! {
+  compare(4, fn(name) => told(idna.rules("browser").to_unicode(name)))
+}
+
+fn test_punycode() -> ! {
+  compare(5, fn(name) => told(idna.punycode(name)))
+}
+
+fn test_read_punycode() -> ! {
+  compare(6, fn(name) => told(idna.read_punycode(name.starts_with("xn--") ? name.slice(4, name.len()) : name)))
+}
+
+// The crate keeps a dot at the end, and takes names that no DNS has: those with
+// nothing between two dots, with a label over 63, or ending in a number like an
+// address.
+fn test_registrable() -> ! {
+  compare_when(7, fn(name) => is_right(name, "strict") and not is_address(name), fn(name) => ascii(told(idna.registrable(name))))
+}
+
+private fn ascii(name: String) -> String {
+  name == "!" ? "!" : told(idna.rules("browser").to_ascii(name))
+}
+
+private fn is_address(name: String) -> Bool {
+  match idna.registrable(name) {
+    ok(_) -> false
+    err(e) -> (e.fields["problem"] ?? "") == "address"
+  }
+}
+
+private fn is_right(name: String, lengths: idna.Lengths) -> Bool {
+  told(idna.rules("browser").lengths(lengths).to_ascii(name)) != "!"
+}
+
+private fn letters(name: String) -> String {
+  told(idna.rules("browser").to_unicode(name))
+}
+
+fn test_skeleton() -> ! {
+  compare_when(8, fn(name) => is_right(name, "any"), fn(name) => idna.skeleton(letters(name)))
+}
+
+/*
+  Two answers differ on purpose. Latin with Chinese is one writing system since
+  Unicode added "Hntl" to UTS #39: the crate doesn't have it yet. And when what's
+  left without Latin fits several alphabets, such as digits that Arabic shares,
+  the standard asks for "any single Recommended script": the crate wants exactly
+  one.
+*/
+fn test_mixing() -> ! {
+  let names = fs.read("tests/data/names.txt").split("\n")
+  let answers = fs.read("tests/data/rust.txt").split("\n")
+  var same = 0
+  for i in 0..names.len() {
+    if names[i] == "" or not is_right(names[i], "any") {
+      continue
+    }
+    let ours = "{idna.mixing(letters(names[i]))}"
+    let theirs = level(answers[i].split("\t")[9])
+    if ours == theirs {
+      same++
+      continue
+    }
+    let chinese = ours == "single" and theirs == "high" and idna.alphabets(letters(names[i])).contains("Han")
+    assert(chinese or (ours == "moderate" and theirs == "minimal"), "{names[i]}: {ours}, not {theirs}")
+  }
+  assert(same > 2500, "{same}")
+}
+
+private fn level(theirs: String) -> String {
+  match theirs {
+    "ASCIIOnly" -> "ascii"
+    "SingleScript" -> "single"
+    "HighlyRestrictive" -> "high"
+    "ModeratelyRestrictive" -> "moderate"
+    "MinimallyRestrictive" -> "minimal"
+    _ -> "any"
+  }
+}

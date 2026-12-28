@@ -1,0 +1,131 @@
+/*
+  The part of a name that somebody registered: the public suffix list's own
+  tests, and this package's settings.
+*/
+
+import fs
+import idna
+
+private fn told(answer: String!) -> String {
+  answer catch _ { "null" }
+}
+
+// The list's own tests, with this package's table.
+fn test_the_list_s_own_tests() -> ! {
+  var tested = 0
+  for line in fs.lines("tests/data/psl_tests.txt") {
+    if line == "" or line.starts_with("//") {
+      continue
+    }
+    let cells = line.split(" ")
+    assert_eq("{cells[0]} {told(idna.registrable(cells[0]))}", "{cells[0]} {cells[1]}")
+    tested++
+  }
+  assert(tested > 70, "{tested}")
+}
+
+fn test_parts() -> ! {
+  let parts = idna.split("www.orders.cafe.qc.ca")
+  assert_eq(parts, idna.Parts("www.orders", "cafe.qc.ca", "qc.ca", true, false))
+  assert_eq(idna.split("cafe.qc.ca").before, "")
+  assert_eq(idna.split("qc.ca"), idna.Parts("", "", "qc.ca", true, false))
+  assert_eq(idna.split("cafe.github.io").is_private, true)
+  assert_eq(idna.split("cafe.montreal-does-not-exist").is_listed, false)
+  assert_eq(idna.public_suffix("www.cafe.co.uk"), "co.uk")
+
+  // The answer has the letters the name came with.
+  assert_eq(idna.registrable("www.Café.公司.cn"), "café.公司.cn")
+  assert_eq(idna.registrable("www.xn--caf-dma.xn--55qx5d.cn"), "xn--caf-dma.xn--55qx5d.cn")
+  assert_eq(idna.registrable("WWW.Cafe.QC.CA."), "cafe.qc.ca")
+}
+
+fn test_names_that_have_none() {
+  for name in ["", ".", "..", "qc.ca", ".cafe.ca", "a/b.ca", "192.0.2.1", "cafe.0x1f", "{"a.".repeat(140)}ca"] {
+    assert_eq("{name} {told(idna.registrable(name))}", "{name} null")
+  }
+  match idna.registrable("qc.ca") {
+    ok(name) -> panic(name)
+    err(e) -> assert_eq(e.message, "idna: \"qc.ca\" is a suffix: people register names under it")
+  }
+  match idna.public_suffix("192.0.2.1") {
+    ok(name) -> panic(name)
+    err(e) -> assert_eq(e.fields["problem"] ?? "", "address")
+  }
+}
+
+fn test_registries_only() -> ! {
+  let list = idna.suffixes().registries_only()
+  assert_eq(idna.registrable("www.cafe.github.io"), "cafe.github.io")
+  assert_eq(list.registrable("www.cafe.github.io"), "github.io")
+  assert_eq(list.registrable("www.cafe.qc.ca"), "cafe.qc.ca")
+  assert(idna.suffixes().version.starts_with("20"), idna.suffixes().version)
+}
+
+fn test_same_site() {
+  assert_eq(idna.same_site("www.cafe.qc.ca", "orders.cafe.qc.ca"), true)
+  assert_eq(idna.same_site("www.café.ca", "xn--caf-dma.ca"), true)
+  assert_eq(idna.same_site("cafe.qc.ca", "bagel.qc.ca"), false)
+  assert_eq(idna.same_site("qc.ca", "qc.ca"), false)
+  assert_eq(idna.same_site("cafe.qc.ca", "qc.ca"), false)
+}
+
+// ================================================================ a list that comes as text
+
+private fn rules_as_text() -> String {
+  """
+    // VERSION: 2026-12-28_00-00-00_UTC
+    // ===BEGIN ICANN DOMAINS===
+    ca
+    qc.ca
+    *.ck
+    !www.ck
+    食狮.中国 a note
+    // ===END ICANN DOMAINS===
+
+    // ===BEGIN PRIVATE DOMAINS===
+    boutique.example
+    *.pages.example
+    !own.pages.example
+    """
+}
+
+fn test_a_list_from_text() -> ! {
+  let list = idna.suffix_list(rules_as_text())
+  assert_eq(list.version, "2026-12-28_00-00-00_UTC")
+  let cases = [
+    ["www.cafe.qc.ca", "cafe.qc.ca"],
+    ["qc.ca", "null"],
+    ["cafe.on.ca", "on.ca"],
+    ["a.b.ck", "a.b.ck"],
+    ["b.ck", "null"],
+    ["ck", "null"],
+    ["a.www.ck", "www.ck"],
+    ["a.café.食狮.中国", "café.食狮.中国"],
+    ["www.cafe.boutique.example", "cafe.boutique.example"],
+    ["a.b.c.pages.example", "b.c.pages.example"],
+    ["a.own.pages.example", "own.pages.example"],
+    ["a.b.unknown", "b.unknown"]
+  ]
+  for c in cases {
+    assert_eq("{c[0]} {told(list.registrable(c[0]))}", "{c[0]} {c[1]}")
+  }
+
+  let registries = list.registries_only()
+  assert_eq(registries.registrable("a.b.c.pages.example"), "pages.example")
+  assert_eq(registries.registrable("a.own.pages.example"), "pages.example")
+  assert_eq(registries.registrable("a.b.ck"), "a.b.ck")
+  assert_eq(list.parts("a.b.c.pages.example").is_private, true)
+  assert_eq(list.parts("a.own.pages.example").is_private, true)
+  assert_eq(list.parts("a.b.ck").is_private, false)
+}
+
+fn test_a_list_that_is_not_one() {
+  match idna.suffix_list("ca\n\nqc..ca") {
+    ok(_) -> panic("a list")
+    err(e) -> assert(e.message.starts_with("idna: line 3 of this suffix list:"), e.message)
+  }
+  match idna.suffix_list("// nothing\n") {
+    ok(_) -> panic("a list")
+    err(e) -> assert_eq(e.message, "idna: this suffix list has no rules")
+  }
+}

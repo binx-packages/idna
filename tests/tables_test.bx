@@ -1,0 +1,42 @@
+/*
+  The tables against Unicode's own files: every one of the 1,114,112 characters,
+  through the numbers of tools/check.py.
+*/
+
+import tests.helping
+import unicode.characters.{bidi, class, is_allowed, is_mark, joining, known, prepared, write}
+
+@inline
+private fn mixed(hash: Int, value: Int) -> Int {
+  ((hash ^ value) * 16777619) & 0xFFFFFFFF
+}
+
+private fn number(first: Int) -> Int {
+  var hash = 2166136261
+  for c in first..first + 4096 {
+    if c >= 0xD800 and c < 0xE000 {
+      continue
+    }
+    for item in prepared(write([c], 0, 1).to_bytes().to_string() ?? "") {
+      hash = mixed(hash, item & 0x1FFFFF)
+    }
+    hash = mixed(hash, 0x200000)
+    let k = known(c)
+    if is_allowed(k) {
+      hash = mixed(hash, bidi(k))
+      hash = mixed(hash, joining(k))
+      hash = mixed(hash, is_mark(k) ? 1 : 0)
+      hash = mixed(hash, class(k))
+    }
+  }
+  hash
+}
+
+fn test_every_character() -> ! {
+  var first = 0
+  for row in helping.cases("characters.txt", ";") {
+    assert(row[0] == "{number(first)}", "characters {first} to {first + 4095}: {number(first)}, not {row[0]}")
+    first += 4096
+  }
+  assert_eq(first, 0x110000)
+}

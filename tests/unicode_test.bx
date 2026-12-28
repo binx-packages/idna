@@ -1,0 +1,166 @@
+/*
+  Unicode's own test of UTS #46, IdnaTestV2.txt: every line, three operations,
+  with every check on, then with each one off.
+*/
+
+import names.checks
+import tests.helping
+
+// "\u0301" and "\x{1F600}" as characters; "" for an empty text.
+private fn plain(cell: String) -> String? {
+  if cell == '""' {
+    return ""
+  }
+  var out = ""
+  var i = 0
+  while i < cell.len() {
+    if cell.byte(i) != 92 {
+      out += slice_one(cell, i)
+      i += slice_one(cell, i).len()
+      continue
+    }
+    var hex = ""
+    if cell.byte(i + 1) == 117 {
+      hex = cell.slice(i + 2, i + 6)
+      i += 6
+    } else {
+      let end = cell.slice(i, cell.len()).find("\}") ?? 0
+      hex = cell.slice(i + 3, i + end)
+      i += end + 1
+    }
+    match character(hex) {
+      some(c) -> out += c
+      none -> return none
+    }
+  }
+  out
+}
+
+private fn slice_one(text: String, at: Int) -> String {
+  let b = text.byte(at)
+  text.slice(at, at + (b < 0x80 ? 1 : b < 0xE0 ? 2 : b < 0xF0 ? 3 : 4))
+}
+
+// None for half of a pair (a surrogate): a String can't have one.
+private fn character(hex: String) -> String? {
+  var c = 0
+  for i in 0..hex.len() {
+    c = c * 16 + ("0123456789ABCDEF".find(hex.slice(i, i + 1)) ?? 0)
+  }
+  if c < 0x80 {
+    return text_of([c])
+  }
+  if c < 0x800 {
+    return text_of([0xC0 | (c >> 6), 0x80 | (c & 63)])
+  }
+  if c < 0x10000 {
+    return text_of([0xE0 | (c >> 12), 0x80 | (c >> 6 & 63), 0x80 | (c & 63)])
+  }
+  text_of([0xF0 | (c >> 18), 0x80 | (c >> 12 & 63), 0x80 | (c >> 6 & 63), 0x80 | (c & 63)])
+}
+
+private fn text_of(bytes: List[Int]) -> String? {
+  let all = Bytes.from_list(bytes) ?? panic("bytes")
+  all.to_string()
+}
+
+// The codes of a status cell that count: without those of `off`, and without
+// X4_2, which the file's notes call a leftover.
+private fn codes(status: String, off: String) -> Int {
+  var count = 0
+  for code in status.replace("[", "").replace("]", "").split(",") {
+    let c = code.trim()
+    if c == "" or c == "X4_2" {
+      continue
+    }
+    let kind = c.slice(0, 1)
+    let skipped = match off {
+      "hyphens" -> c == "V2" or c == "V3"
+      "joiners" -> kind == "C"
+      "direction" -> kind == "B"
+      "signs" -> c == "U1"
+      "lengths" -> c == "A4_1" or c == "A4_2"
+      _ -> false
+    }
+    count += skipped ? 0 : 1
+  }
+  count
+}
+
+private fn with(off: String) -> checks.Rules {
+  let all = checks.of("strict").max_label(5000)
+  match off {
+    "hyphens" -> all.hyphens("everywhere")
+    "joiners" -> all.check_joiners(false)
+    "direction" -> all.check_direction(false)
+    "signs" -> all.signs("any")
+    "lengths" -> all.lengths("any")
+    _ -> all
+  }
+}
+
+private fn check(off: String) -> ! {
+  let new = with(off)
+  let old = new.transitional()
+  var wrong: List[String] = []
+  var tested = 0
+  for c in helping.cases("IdnaTestV2.txt", ";") {
+    let source = plain(c[0])
+    match source {
+      none -> continue
+      some(name) -> {
+        tested++
+        // Empty cells say "the same as before".
+        let unicode = c[1] == "" ? name : plain(c[1]) ?? "?"
+        let ascii = c[3] == "" ? unicode : plain(c[3]) ?? "?"
+        let ascii_old = c[5] == "" ? ascii : plain(c[5]) ?? "?"
+        let status = c[2]
+        let ascii_status = c[4] == "" ? status : c[4]
+        let old_status = c[6].split("#")[0].trim() == "" ? ascii_status : c[6].split("#")[0].trim()
+
+        wrong = compared(wrong, "unicode", c[0], new.read(name), unicode, codes(status, off))
+        wrong = compared(wrong, "ascii", c[0], new.ascii(name), ascii, codes(ascii_status, off))
+        wrong = compared(wrong, "old", c[0], old.ascii(name), ascii_old, codes(old_status, off))
+      }
+    }
+  }
+  assert(tested > 6000, "{tested}")
+  assert(wrong.len() == 0, "{wrong.len()} of {tested}:\n{wrong.slice(0, wrong.len() < 40 ? wrong.len() : 40).join("\n")}")
+}
+
+private fn compared(wrong: List[String], what: String, source: String, got: checks.Reading, text: String, problems: Int) -> List[String] {
+  if got.text == text and got.is_right() == (problems == 0) {
+    return wrong
+  }
+  var names: List[String] = []
+  for p in got.problems {
+    names.push("{p.problem}")
+  }
+  var out = wrong
+  out.push("{what} {source}: {got.text} [{names.join(" ")}], not {text} with {problems} problems")
+  out
+}
+
+fn test_every_check() -> ! {
+  check("")
+}
+
+fn test_without_hyphens() -> ! {
+  check("hyphens")
+}
+
+fn test_without_joiners() -> ! {
+  check("joiners")
+}
+
+fn test_without_direction() -> ! {
+  check("direction")
+}
+
+fn test_without_signs() -> ! {
+  check("signs")
+}
+
+fn test_without_lengths() -> ! {
+  check("lengths")
+}

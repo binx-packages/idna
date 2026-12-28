@@ -1,0 +1,86 @@
+/*
+  Names that look like others. rust_test.bx compares thousands of them with the
+  crate `unicode-security`; here are the ones that matter to people.
+*/
+
+import idna
+
+fn test_mixing() {
+  let cases = [
+    ["cafe-514", "ascii"],
+    ["café", "single"],
+    ["пример", "single"],
+    ["東京shop", "single"],
+    ["ヤマダshop", "high"],
+    ["한국shop", "high"],
+    ["ㄅㄆshop", "any"],
+    ["कखshop", "moderate"],
+    ["рaypal", "minimal"],
+    ["αbc", "minimal"],
+    ["☕", "any"],
+    ["􏿽", "any"],
+    ["é-1", "single"],
+    ["Café", "single"]
+  ]
+  for c in cases {
+    assert_eq("{c[0]} {idna.mixing(c[0])}", "{c[0]} {c[1]}")
+  }
+  let order: List[idna.Mixing] = ["ascii", "single", "high", "moderate", "minimal", "any"]
+  for i in 0..order.len() {
+    for j in 0..order.len() {
+      assert_eq(order[i].within(order[j]), i <= j)
+    }
+  }
+}
+
+fn test_alphabets() {
+  assert_eq(idna.alphabets("рaypal"), ["Cyrillic", "Latin"])
+  assert_eq(idna.alphabets("Café-514"), ["Latin"])
+  assert_eq(idna.alphabets("ヤマダ東京"), ["Katakana", "Han"])
+  assert_eq(idna.alphabets("514"), [])
+  assert_eq(idna.alphabets("क१"), ["Devanagari"])
+}
+
+fn test_skeleton() {
+  assert_eq(idna.skeleton("рaypal"), "paypal")
+  assert_eq(idna.skeleton("PAYPAL"), "paypal")
+  assert_eq(idna.skeleton("modern"), "rnodern")
+  assert_eq(idna.skeleton("caf0"), "cafO")
+  assert_eq(idna.looks_like("paypal.com", "рaypal.com"), true)
+  assert_eq(idna.looks_like("cafe.ca", "Cafe.ca"), false)
+  assert_eq(idna.looks_like("cafe.ca", "café.ca"), false)
+  assert_eq(idna.looks_like("b0ut1que.ca", "boutlque.ca"), true)
+  assert_eq(idna.looks_like("modern.ca", "modem.ca"), true)
+  assert_eq(idna.looks_like("xn--aypal-uye.com", "paypal.com"), true)
+}
+
+fn test_display() {
+  let cases = [
+    ["Café.example", "café.example"],
+    ["xn--caf-dma.example", "café.example"],
+    ["cœur.example", "cœur.example"],
+    ["рaypal.com", "xn--aypal-uye.com"],
+    ["сахар.com", "xn--80aa2cbv.com"],
+    ["сахар.рф", "сахар.рф"],
+    ["пример.com", "пример.com"],
+    ["paypaı.com", "xn--paypa-r4a.com"],
+    ["東京shop.jp", "東京shop.jp"],
+    ["cafe☕.ca", "xn--cafe-tj3b.ca"],
+    ["xn--paypal-.com", "xn--paypal-.com"],
+    ["xn--é-.com", "xn--xn----esa.com"],
+    ["xn--e-xbb.com", "xn--e-xbb.com"],
+    ["-/café", "xn---/caf-fsa"],
+    ["", ""]
+  ]
+  for c in cases {
+    assert_eq("{c[0]}: {idna.display(c[0])}", "{c[0]}: {c[1]}")
+  }
+}
+
+fn test_display_with_a_rule_of_ours() {
+  let quebec = fn(label: String, last: String) => last == "ca" and idna.alphabets(label) == ["Latin"]
+  assert_eq(idna.display_when("café.ca", quebec), "café.ca")
+  assert_eq(idna.display_when("café.com", quebec), "xn--caf-dma.com")
+  assert_eq(idna.display_when("пример.ca", quebec), "xn--e1afmkfd.ca")
+  assert_eq(idna.is_safe("café", "ca"), true)
+}

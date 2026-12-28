@@ -1,0 +1,118 @@
+/*
+  What Go's golang.org/x/net/idna answers for the same names (tools/compare/go).
+  Three differences are on purpose, see `explained`.
+*/
+
+import fs
+import idna
+import unicode.characters.{as_they_are, is_mark}
+
+private fn told(answer: String!) -> String {
+  answer catch _ { "!" }
+}
+
+private fn compare(column: Int, ours: fn(String) -> String) -> ! {
+  let names = fs.read("tests/data/names.txt").split("\n")
+  let answers = fs.read("tests/data/go.txt").split("\n")
+  var wrong: List[String] = []
+  for i in 0..names.len() {
+    if names[i] == "" {
+      continue
+    }
+    // Half of a pair, which no text can have, is U+FFFD there and refused here.
+    let theirs = answers[i].split("\t")[column].contains("�") ? "!" : answers[i].split("\t")[column]
+    let got = ours(names[i])
+    if got != theirs and not explained(names[i], got, theirs) {
+      wrong.push("{names[i]}: {got}, not {theirs}")
+    }
+  }
+  assert(names.len() > 5000, "{names.len()}")
+  assert(wrong.len() == 0, "{wrong.len()} differ:\n{wrong.slice(0, wrong.len() < 25 ? wrong.len() : 25).join("\n")}")
+}
+
+/*
+  - Go looks for hyphens in the third and fourth byte, the standard in the third
+    and fourth character: "δπ--κρλ" passes there, "à--ा" doesn't
+  - Go reads `xn--` labels with other letters in them, such as "xn--2é-"; the
+    standard refuses them
+  - Go follows Unicode 17: U+3D000 and on are new in Unicode 18
+*/
+private fn explained(name: String, ours: String, theirs: String) -> Bool {
+  if ours != "!" and theirs != "!" {
+    return false
+  }
+  let raw = idna.rules("punycode").read(name).text
+  for label in raw.split(".") {
+    if not is_ascii(label) and label.contains("--") {
+      return true
+    }
+  }
+  for label in idna.rules("browser").mapping_only(name).split(".") {
+    if label.starts_with("xn--") and not is_ascii(label) {
+      return true
+    }
+  }
+  for i in 0..raw.len() - 2 {
+    if raw.byte(i) == 0xF0 and raw.byte(i + 1) == 0xBD {
+      return true
+    }
+  }
+  false
+}
+
+private fn is_ascii(text: String) -> Bool {
+  for i in 0..text.len() {
+    if text.byte(i) > 127 {
+      return false
+    }
+  }
+  true
+}
+
+// Go's Punycode profile has no rules but one: a label can't begin with a mark.
+private fn without_marks(name: String, answer: String) -> String {
+  for label in idna.rules("punycode").read(name).text.split(".") {
+    // U+FE0F, a mark that a name can't have: the table doesn't say it's one.
+    let hidden = label.to_bytes().hex().starts_with("efb88f")
+    if label != "" and (hidden or is_mark(as_they_are(label)[0])) {
+      return "!"
+    }
+  }
+  answer
+}
+
+fn test_lookup() -> ! {
+  let rules = idna.rules("lookup").lengths("any")
+  compare(0, fn(name) => told(rules.to_ascii(name)))
+}
+
+fn test_lookup_letters() -> ! {
+  compare(1, fn(name) => told(idna.to_unicode(name)))
+}
+
+fn test_registration() -> ! {
+  compare(2, fn(name) => told(idna.rules("registration").to_ascii(name)))
+}
+
+fn test_any_sign() -> ! {
+  let rules = idna.rules("lookup").lengths("any").signs("any").hyphens("everywhere")
+  compare(3, fn(name) => told(rules.to_ascii(name)))
+}
+
+fn test_transitional() -> ! {
+  let rules = idna.rules("lookup").lengths("any").transitional()
+  compare(4, fn(name) => told(rules.to_ascii(name)))
+}
+
+fn test_without_leading_dots() -> ! {
+  let rules = idna.rules("strict").without_leading_dots()
+  compare(5, fn(name) => told(rules.to_ascii(name)))
+}
+
+fn test_raw() -> ! {
+  compare(6, fn(name) => without_marks(name, told(idna.rules("punycode").to_ascii(name))))
+}
+
+fn test_raw_letters() -> ! {
+  compare(7, fn(name) => without_marks(name, told(idna.rules("punycode").to_unicode(name))))
+}

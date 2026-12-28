@@ -1,0 +1,205 @@
+/*
+  Every setting, every problem and what the failures say.
+*/
+
+import idna
+import names.checks
+
+private fn problem_of(answer: String!) -> String {
+  match answer {
+    ok(text) -> text
+    err(e) -> {
+      match idna.problem(e) {
+        some(p) -> "!{p}"
+        none -> "!?"
+      }
+    }
+  }
+}
+
+private fn message(answer: String!) -> String {
+  match answer {
+    ok(text) -> text
+    err(e) -> e.message
+  }
+}
+
+fn test_both_ways() -> ! {
+  assert_eq(idna.to_ascii("Café.example"), "xn--caf-dma.example")
+  assert_eq(idna.to_unicode("xn--caf-dma.example"), "café.example")
+  assert_eq(idna.to_unicode("XN--CAF-DMA.example"), "café.example")
+  assert_eq(idna.to_ascii("montreal.example"), "montreal.example")
+  assert_eq(idna.to_ascii("Montreal.Example"), "montreal.example")
+  assert_eq(idna.to_ascii("montréal。example"), "xn--montral-fya.example")
+  assert_eq(idna.UNICODE, "18.0.0")
+}
+
+// The samples of RFC 3492, section 7.1, those in one language each.
+fn test_punycode_samples() -> ! {
+  let samples = [
+    ["ليهمابتكلموشعربي؟", "egbpdaj6bu4bxfgehfvwxn"],
+    ["他们为什么不说中文", "ihqwcrb4cv8a8dqg056pqjye"],
+    ["他們爲什麽不說中文", "ihqwctvzc91f659drss3x8bo0yb"],
+    ["Pročprostěnemluvíčesky", "Proprostnemluvesky-uyb24dma41a"],
+    ["למההםפשוטלאמדבריםעברית", "4dbcagdahymbxekheh6e0a7fei0b"],
+    ["यहलोगहिन्दीक्योंनहींबोलसकतेहैं", "i1baa7eci9glrd9b2ae1bj0hfcgg6iyaf8o0a1dig0cd"],
+    ["なぜみんな日本語を話してくれないのか", "n8jok5ay5dzabd5bym9f0cm5685rrjetr6pdxa"],
+    ["почемужеонинеговорятпорусски", "b1abfaaepdrnnbgefbadotcwatmq2g4l"],
+    ["PorquénopuedensimplementehablarenEspañol", "PorqunopuedensimplementehablarenEspaol-fmd56a"],
+    ["3年B組金八先生", "3B-ww4c5e180e575a65lsy2b"],
+    ["安室奈美恵-with-SUPER-MONKEYS", "-with-SUPER-MONKEYS-pc58ag80a8qai00g7n9n"],
+    ["Hello-Another-Way-それぞれの場所", "Hello-Another-Way--fc4qua05auwb3674vfr0b"],
+    ["-> $1.00 <-", "-> $1.00 <--"],
+    ["café", "caf-dma"],
+    ["", ""]
+  ]
+  for s in samples {
+    assert_eq(idna.punycode(s[0]), s[1])
+    assert_eq(idna.read_punycode(s[1]), s[0])
+  }
+}
+
+fn test_punycode_that_is_not() {
+  // A number that never ends, a sign, a character past the last, half of a
+  // pair, numbers too big, and other letters.
+  for text in ["b", "caf-dm!", "99999999", "caf-99999", "y-7bh5399k", "a-bcé", "caf-99999999999", "zzzzzzzzzzzz"] {
+    assert_eq(problem_of(idna.read_punycode(text)), "!punycode")
+  }
+  assert_eq(problem_of(idna.punycode("é".repeat(1001))), "!long-label")
+  assert_eq(problem_of(idna.read_punycode("a".repeat(1001))), "!punycode")
+}
+
+fn test_every_problem() {
+  let strict = idna.rules("strict")
+  let long = "a.".repeat(126)
+  let cases = [
+    ["xn--dca.ca", "!character"],
+    ["a_b.ca", "!sign"],
+    ["-é.ca", "!hyphen"],
+    ["cafe-.ca", "!hyphen"],
+    ["ab--c.ca", "!hyphen"],
+    ["xn--cafe-.ca", "!punycode"],
+    ["xn--.ca", "!punycode"],
+    ["xn--xn---epa.ca", "!hyphen"],
+    ["xn--e-xbb.ca", "!not-composed"],
+    ["xn--a-wbb.ca", "!mark"],
+    ["xn--ab-m1t.ca", "!joiner"],
+    ["אa.ca", "!direction"],
+    ["cafe..ca", "!empty"],
+    ["cafe.ca.", "!empty"],
+    ["", "!empty"],
+    ["a".repeat(64), "!long-label"],
+    ["é".repeat(60), "!long-label"],
+    ["é".repeat(1001), "!long-label"],
+    ["{long}ab", "!long-name"],
+    ["{long}a", "{long}a"],
+    ["café☕.ca", "xn--caf-dma4968b.ca"]
+  ]
+  for c in cases {
+    assert_eq(problem_of(strict.to_ascii(c[0])), c[1])
+  }
+  assert_eq(problem_of(idna.rules("browser").to_ascii("xn--xn---epa.ca")), "!punycode")
+  assert_eq(problem_of(idna.rules("registration").to_ascii("CAFÉ.ca")), "!not-mapped")
+  assert_eq(problem_of(idna.rules("registration").to_ascii("Cafe.ca")), "!not-mapped")
+  assert_eq(problem_of(idna.rules("registration").to_ascii("café.ca")), "xn--caf-dma.ca")
+}
+
+fn test_what_a_failure_says() {
+  assert_eq(message(idna.to_ascii("a_b.ca")), "idna: \"a_b\" has a sign that a name can't have")
+  assert_eq(message(idna.to_ascii("Caf_é.ca")), "idna: \"caf_é\" has a sign that a name can't have")
+  assert_eq(message(idna.rules("strict").without_leading_dots().to_ascii("..a_é.ca")), "idna: \"a_é\" has a sign that a name can't have")
+  assert_eq(message(idna.rules("registration").to_ascii("a_É.ca")), "idna: \"a_É\" has a sign that a name can't have")
+  assert_eq(message(idna.to_ascii("ca.xn--e-xbb")), "idna: \"xn--e-xbb\" has an accent apart from its letter")
+  assert_eq(message(idna.to_ascii("{"é".repeat(80)}_.ca")), "idna: a label has a sign that a name can't have")
+  assert_eq(message(idna.rules("registration").to_ascii("CAFÉ.ca")), "idna: this name isn't written as the DNS has it, which is \"xn--caf-dma.ca\"")
+  let long = idna.rules("registration").to_ascii("A.{"é.".repeat(100)}ca")
+  assert_eq(message(long), "idna: this name isn't written as the DNS has it, which is \"...\"")
+  for name in ["xn--dca.ca", "-é.ca", "xn--.ca", "xn--a-wbb.ca", "xn--ab-m1t.ca", "אa.ca", "a..ca", "a".repeat(64), "{"a.".repeat(126)}ab"] {
+    assert(message(idna.to_ascii(name)).starts_with("idna: "), message(idna.to_ascii(name)))
+  }
+  match idna.to_ascii("cafe.é_") {
+    ok(text) -> panic(text)
+    err(e) -> assert_eq("{e.fields["problem"] ?? ""} {e.fields["label"] ?? ""}", "sign 1")
+  }
+}
+
+fn test_a_failure_of_something_else() {
+  let lost: Int! = NotFound("no such order")
+  match lost {
+    ok(_) -> panic("found")
+    err(e) -> assert_eq(idna.problem(e), none)
+  }
+}
+
+fn test_reading_what_is_wrong() {
+  let got = idna.read("a_é.-b.ca")
+  assert_eq(got.text, "a_é.-b.ca")
+  assert_eq(got.is_right(), false)
+  assert_eq(got.problems, [idna.Found("sign", 0), idna.Found("hyphen", 1)])
+  assert_eq(idna.read("café.ca").is_right(), true)
+}
+
+// ================================================================ settings
+
+fn test_signs() -> ! {
+  let rules = idna.rules("strict")
+  assert_eq(rules.allowing("_").to_ascii("_dmarc.café.ca"), "_dmarc.xn--caf-dma.ca")
+  assert_eq(problem_of(rules.allowing("_").to_ascii("a+b.ca")), "!sign")
+  assert_eq(rules.signs("url").to_ascii("a+b_é.ca"), "xn--a+b_-epa.ca")
+  assert_eq(problem_of(rules.signs("url").to_ascii("a/b.ca")), "!sign")
+  assert_eq(rules.signs("any").to_ascii("a/b.ca"), "a/b.ca")
+  assert_eq(rules.signs("any").signs("host").to_ascii("ab.ca"), "ab.ca")
+  assert_eq(problem_of(rules.signs("any").forbidding("/").to_ascii("a/b.ca")), "!sign")
+}
+
+// test-panic: only small letters, digits and signs of ASCII
+fn test_a_sign_that_is_a_letter() {
+  let _ = idna.rules("strict").allowing("é")
+}
+
+fn test_hyphens_and_lengths() -> ! {
+  let rules = idna.rules("strict")
+  assert_eq(rules.hyphens("inside").to_ascii("ab--c.ca"), "ab--c.ca")
+  assert_eq(problem_of(rules.hyphens("inside").to_ascii("-ab.ca")), "!hyphen")
+  assert_eq(rules.hyphens("everywhere").to_ascii("-ab-.ca"), "-ab-.ca")
+  assert_eq(problem_of(rules.hyphens("everywhere").hyphens("strict").to_ascii("ab-.ca")), "!hyphen")
+  assert_eq(rules.lengths("root-dot").to_ascii("café.ca."), "xn--caf-dma.ca.")
+  assert_eq(problem_of(rules.lengths("root-dot").to_ascii("café.ca..")), "!empty")
+  assert_eq(rules.lengths("any").to_ascii(".café..ca."), ".xn--caf-dma..ca.")
+  assert_eq(problem_of(rules.lengths("any").lengths("strict").to_ascii(".ca")), "!empty")
+}
+
+fn test_checks_that_can_be_off() -> ! {
+  let rules = idna.rules("strict")
+  assert_eq(rules.check_joiners(false).to_ascii("xn--ab-m1t.ca"), "xn--ab-m1t.ca")
+  assert_eq(problem_of(rules.check_joiners(false).check_joiners(true).to_ascii("xn--ab-m1t.ca")), "!joiner")
+  assert_eq(rules.check_direction(false).to_ascii("אa.ca"), "xn--a-zhc.ca")
+  assert_eq(problem_of(rules.check_direction(false).check_direction(true).to_ascii("אa.ca")), "!direction")
+  assert_eq(rules.hyphens("inside").keep_bad_punycode().to_ascii("xn--999999.café.ca"), "xn--999999.xn--caf-dma.ca")
+  assert_eq(rules.transitional().to_ascii("Straße.ca"), "strasse.ca")
+  assert_eq(rules.to_ascii("Straße.ca"), "xn--strae-oqa.ca")
+  assert_eq(rules.transitional().to_ascii("ẞς‌‍.ca"), "xn--ss-wbc.ca")
+  assert_eq(rules.without_leading_dots().to_ascii("..café.ca"), "xn--caf-dma.ca")
+  assert_eq(rules.already_mapped().without_leading_dots().to_ascii("..café.ca"), "xn--caf-dma.ca")
+  assert_eq(rules.already_mapped().to_ascii("cafe.ca"), "cafe.ca")
+  assert_eq(problem_of(rules.already_mapped().without_leading_dots().to_ascii("..CAFÉ.ca")), "!not-mapped")
+}
+
+fn test_the_most_characters() -> ! {
+  let short = idna.rules("browser").max_label(4)
+  assert_eq(short.to_ascii("café.ca"), "xn--caf-dma.ca")
+  assert_eq(problem_of(short.to_ascii("cafés.ca")), "!long-label")
+  assert_eq(problem_of(short.to_unicode("xn--caf-dma.ca")), "!punycode")
+}
+
+// test-panic: a label of 0 characters
+fn test_a_label_of_nothing() {
+  let _ = idna.rules("browser").max_label(0)
+}
+
+fn test_profiles() -> ! {
+  assert_eq(idna.rules("punycode").to_ascii("Café_/.CA"), "xn--Caf_/-dsa.CA")
+  assert_eq(idna.rules("punycode").to_unicode("xn--caf-dma.CA"), "café.CA")
+  assert_eq(idna.rules("lookup").to_ascii("ca."), "ca.")
+  assert_eq(checks.Rules(settings: 0).to_ascii("CAFÉ"), "xn--caf-dma")
+}

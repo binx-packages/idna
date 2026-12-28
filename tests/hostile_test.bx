@@ -1,0 +1,133 @@
+/*
+  Names from somebody who means harm: any bytes, and very long ones. Nothing may
+  stop the program, and the time must grow with the size, not with its square.
+*/
+
+import idna
+import names.{bootstring, codes}
+import tests.helping
+import unicode.characters.{apart, as_they_are, composed, known, prepared, write}
+
+// A text of characters that make trouble, up to `n`.
+private fn trouble(n: Int) -> String {
+  let some = ["a", "-", "--", ".", "xn--", "é", "é", "ß", "ς", "‍", "‌", "्", "क", "א", "ا", "1", "١", "가", "ᄀ", "ᅡ", "ᆨ", "。", "☕", "Ａ", "­", "_", "/", "\0", "中", "𝟘", "ͅ", "̣", "ﷺ", "󠄀"]
+  var out: List[String] = []
+  for _ in 0..helping.random(n) {
+    out.push(some[helping.random(some.len())])
+  }
+  out.join("")
+}
+
+fn test_anything() {
+  for _ in 0..3000 {
+    let name = trouble(20)
+    for profile in idna.Profile.all() {
+      let rules = idna.rules(profile)
+      let ascii = rules.ascii(name)
+      let letters = rules.read(name)
+
+      // A name that is right stays so, both ways.
+      if letters.is_right() and ascii.is_right() and profile.text() != "punycode" {
+        assert_eq(rules.ascii(letters.text).text, ascii.text)
+        assert_eq(rules.read(ascii.text).text, letters.text)
+        assert_eq(rules.ascii(ascii.text).text, ascii.text)
+      }
+    }
+    let _ = idna.display(name)
+    let _ = idna.looks_like(name, trouble(20))
+    let _ = idna.split(name) catch _ { idna.Parts("", "", "", false, false) }
+  }
+}
+
+fn test_punycode_of_anything() -> ! {
+  for _ in 0..3000 {
+    let text = trouble(30)
+    assert_eq(idna.read_punycode(idna.punycode(text)), text)
+
+    // And any ASCII as punycode: read, or refused.
+    var ascii: List[Byte] = []
+    for _ in 0..helping.random(12) {
+      ascii.push(33 + helping.random(94))
+    }
+    let read = idna.read_punycode(ascii.to_bytes().to_string() ?? "") catch _ { "" }
+    let _ = idna.display("xn--{read}")
+  }
+}
+
+// ================================================================ long names
+
+private fn everything(name: String) -> Int {
+  let split = idna.split(name) catch _ { idna.Parts("", "", "", false, false) }
+  let looks = idna.skeleton(name).len() + idna.alphabets(name).len() + idna.display(name).len()
+  looks + idna.rules("strict").ascii(name).text.len() + split.suffix.len()
+}
+
+// Long names of each kind. A test is stopped after 10 s: work that grows with
+// the square of the size takes longer.
+fn test_long_names() {
+  let names = [
+    "é".repeat(120_000),
+    "é.".repeat(75_000),
+    ".".repeat(250_000),
+    "a.".repeat(120_000),
+    "e{"̣́".repeat(60_000)}",
+    "xn--{"a".repeat(250_000)}",
+    "xn--{"9".repeat(250_000)}",
+    "ب{"‌".repeat(75_000)}ب",
+    "ﷺ".repeat(75_000),
+    "xn--.".repeat(600_000)
+  ]
+  for name in names {
+    assert(everything(name) > 0, "{name.len()} bytes")
+  }
+}
+
+// ================================================================ composing
+
+// NFC the slow way: marks sorted one place at a time.
+private fn slow_order(items: List[Int]) -> List[Int] {
+  var out = items
+  for _ in 0..out.len() {
+    for i in 1..out.len() {
+      let its = out[i] >> 32
+      if its > 0 and out[i - 1] >> 32 > its {
+        let item = out[i]
+        out[i] = out[i - 1]
+        out[i - 1] = item
+      }
+    }
+  }
+  out
+}
+
+fn test_marks_in_order() {
+  let marks = [0x301, 0x323, 0x5B0, 0x64B, 0x345, 0x334, 0x94D, 0x3099, 0x327]
+  for size in [2, 5, 31, 32, 33, 90] {
+    var items = [known(97)]
+    for _ in 0..size {
+      items.push(known(marks[helping.random(marks.len())]))
+    }
+    items.push(known(98))
+    assert_eq(apart(items), slow_order(items))
+
+    // Composing twice changes nothing more.
+    let once = composed(items)
+    assert_eq(composed(once), once)
+    assert_eq(apart(once), apart(items))
+  }
+}
+
+fn test_hangul() {
+  let text = "각가힣"
+  let parts = apart(as_they_are(text))
+  assert_eq(parts.len(), 8)
+  assert_eq(write(composed(parts), 0, 3).to_bytes().hex(), text.to_bytes().hex())
+}
+
+fn test_punycode_stays_in_its_place() {
+  let items = prepared("café")
+  // Too long for `most`: one problem, and the label as it came.
+  let out = bootstring.write(items, 4, 0, 3)
+  assert_eq(out[out.len() - 1], 1)
+  assert_eq(bootstring.read(items, codes.ONE_TEXT, 2), [items[0], items[1], items[2], items[3], codes.UNREADABLE, 1])
+}
