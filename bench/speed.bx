@@ -1,0 +1,60 @@
+/*
+  speed: names both ways, their registrable part and what they look like, beside
+  the same in Go (bench/go) and Rust (bench/rust).
+
+    binx run bench/speed.bx                 as a program is built by default
+    binx run --unchecked bench/speed.bx     tuned
+
+  ns for one name, the best of several short turns over a list of each kind.
+*/
+
+import idna
+import time
+
+let PLAIN = ["www.example.com", "orders.cafe.qc.ca", "api.montreal.example", "boutique-514.example.org"]
+let CAPITALS = ["WWW.Example.com", "Orders.Cafe.QC.ca", "API.Montreal.example", "Boutique-514.Example.org"]
+let LATIN = ["café.example", "www.forêt-boréale.qc.ca", "crème-brûlée.example", "Île-Perrot.example"]
+let OTHERS = ["пример.испытание", "東京のカフェ.example", "카페.한국", "παράδειγμα.δοκιμή", "مقهى.مثال", "उदाहरण.परीक्षा"]
+
+// The best time for one name, in ns.
+fn best(names: List[String], work: fn(String) -> Int) -> Int {
+  let calls = 200000
+  var least = 1 << 60
+  for turn in 0..12 {
+    let start = time.now_ms()
+    var sum = 0
+    for i in 0..calls {
+      sum += work(names[i % names.len()])
+    }
+    let ms = time.now_ms() - start
+    if ms < least and sum > 0 {
+      least = ms
+    }
+  }
+  least * 1000000 / calls
+}
+
+fn show(name: String, ns: Int) {
+  print("{name.pad_right(22, " ")} {ns} ns")
+}
+
+fn in_ascii(names: List[String]) -> List[String] {
+  var out: List[String] = []
+  for name in names {
+    out.push(idna.to_ascii(name) catch _ { name })
+  }
+  out
+}
+
+fn main() {
+  let ascii = fn(name: String) => (idna.to_ascii(name) catch _ { "" }).len()
+  let letters = fn(name: String) => (idna.to_unicode(name) catch _ { "" }).len()
+  show("ascii/plain", best(PLAIN, ascii))
+  show("ascii/capitals", best(CAPITALS, ascii))
+  show("ascii/latin", best(LATIN, ascii))
+  show("ascii/others", best(OTHERS, ascii))
+  show("letters/latin", best(in_ascii(LATIN), letters))
+  show("letters/others", best(in_ascii(OTHERS), letters))
+  show("registrable", best(PLAIN, fn(name) => (idna.registrable(name) catch _ { "" }).len()))
+  show("skeleton", best(LATIN, fn(name) => idna.skeleton(name).len()))
+}
