@@ -1,0 +1,328 @@
+/*
+  list: which part of a name somebody registered. In `www.cafe.qc.ca` it's
+  `cafe.qc.ca`, because people register names under `qc.ca`. No rule says that:
+  the public suffix list (publicsuffix.org) has them all.
+*/
+
+import names.{checks}
+import tables.suffixes
+
+// ================================================================ the list
+
+/*
+  - own      the rules of a list that came as text; none for the package's own
+  - deepest  the most labels in a rule
+  - public   leaves out the names that companies added (github.io)
+*/
+type SuffixList {
+  own: Map[String, Int]? = none
+  deepest: Int = suffixes.DEEPEST
+  public: Bool = false
+  version: String = suffixes.VERSION
+
+  // Without the names that companies added for their clients, such as
+  // `github.io`: only those of the registries.
+  fn registries_only(self) -> SuffixList {
+    var l = self
+    l.public = true
+    l
+  }
+
+  // The suffix: "qc.ca" for "www.cafe.qc.ca".
+  fn suffix(self, name: String) -> String! {
+    let cut = self.cut(name)
+    cut.name.slice(cut.suffix, cut.name.len())
+  }
+
+  // The name that somebody registered: "cafe.qc.ca". Invalid when the name is a
+  // suffix itself.
+  fn registrable(self, name: String) -> String! {
+    let cut = self.cut(name)
+    if cut.registrable < 0 {
+      return Invalid("idna: \"{cut.name}\" is a suffix: people register names under it", {"problem": "suffix"})
+    }
+    cut.name.slice(cut.registrable, cut.name.len())
+  }
+
+  // Whether both names belong to the same registered one, so that they may
+  // share a cookie. False for a name that isn't right.
+  fn same_site(self, a: String, b: String) -> Bool {
+    let first = self.registrable(a) catch _ { return false }
+    let second = self.registrable(b) catch _ { return false }
+    ascii(first) == ascii(second)
+  }
+
+  // The name cut in its parts.
+  fn parts(self, name: String) -> Parts! {
+    let cut = self.cut(name)
+    let all = cut.name.len()
+    let own = cut.registrable
+    Parts(
+      before: own > 0 ? cut.name.slice(0, own - 1) : "",
+      registrable: own >= 0 ? cut.name.slice(own, all) : "",
+      suffix: cut.name.slice(cut.suffix, all),
+      is_listed: cut.found & 1 == 1,
+      is_private: cut.found & 2 == 2
+    )
+  }
+
+  private fn cut(self, name: String) -> Cut! {
+    let bare = name.ends_with(".") ? name.slice(0, name.len() - 1) : name
+    let text = checks.REGISTERED.to_ascii(bare)
+    let found = match self.own {
+      some(own) -> places(text, self.look(own, text.split(".")))
+      none -> find(text, self.public)
+    }
+    if found < 0 {
+      return Invalid("idna: \"{text}\" is an address, not a name", {"problem": "address"})
+    }
+    if is_ascii(bare) {
+      return Cut(text, found, (found >> 16) & 0xFFFF, (found >> 32) - 1)
+    }
+
+    // In its own letters when it came that way.
+    let shown = checks.REGISTERED.mapping_only(bare)
+    let labels = (found >> 2) & 0x3FFF
+    Cut(shown, found, last_labels(shown, labels), last_labels(shown, labels + 1))
+  }
+
+  // `find` for a list that came as text.
+  private fn look(self, own: Map[String, Int], labels: List[String]) -> Int {
+    var best = 1 << 2
+    var suffix = ""
+    let most = self.deepest < labels.len() ? self.deepest : labels.len()
+    for k in 1..most + 1 {
+      let label = labels[labels.len() - k]
+      suffix = suffix == "" ? label : "{label}.{suffix}"
+      let after = after_rule(best, own[suffix] ?? 0, k, k < labels.len(), self.public)
+      if after < 0 {
+        return -after
+      }
+      best = after
+    }
+    best
+  }
+}
+
+/*
+  A name cut in its parts: "www.cafe.qc.ca" is `before` "www", `registrable`
+  "cafe.qc.ca" and `suffix` "qc.ca".
+
+  - is_listed   a rule of the list says so. Otherwise the last label is taken
+                for the suffix, as the list's authors advise
+  - is_private  the suffix belongs to a company, not to a registry: "github.io"
+*/
+type Parts {
+  before: String
+  registrable: String
+  suffix: String
+  is_listed: Bool
+  is_private: Bool
+}
+
+// Where the parts of a name begin; `registrable` is -1 when there's none.
+// `found` says how many labels the suffix has, as `after_rule` does.
+private type Cut {
+  name: String
+  found: Int
+  suffix: Int
+  registrable: Int
+}
+
+// Where the last `count` labels of a name begin; -1 when it has fewer.
+private fn last_labels(name: String, count: Int) -> Int {
+  var left = count
+  var i = name.len()
+  while i > 0 {
+    if name.byte(i - 1) == 46 {
+      left -= 1
+      if left == 0 {
+        return i
+      }
+    }
+    i -= 1
+  }
+  left == 1 ? 0 : -1
+}
+
+private fn is_ascii(text: String) -> Bool {
+  for i in 0..text.len() {
+    if text.byte(i) > 127 {
+      return false
+    }
+  }
+  true
+}
+
+private fn ascii(name: String) -> String {
+  checks.REGISTERED.ascii(name).text
+}
+
+// 192.0.2.1 and the like: the last label is a number.
+private fn is_address(name: String) -> Bool {
+  let at = last_labels(name, 1)
+  if name.len() - at > 1 and name.byte(at) == 48 and name.byte(at + 1) == 120 {
+    return true
+  }
+  for i in at..name.len() {
+    if name.byte(i) < 48 or name.byte(i) > 57 {
+      return false
+    }
+  }
+  true
+}
+
+// What `after_rule` found, with where the suffix begins from bit 16 on, and from
+// bit 32 on where the registrable part begins, plus 1. -1 for an address.
+@inline
+private fn places(name: String, found: Int) -> Int {
+  if is_address(name) {
+    return -1
+  }
+  let labels = found >> 2
+  found | last_labels(name, labels) << 16 | (last_labels(name, labels + 1) + 1) << 32
+}
+
+// ================================================================ the rules
+
+/*
+  What is known after looking at the last `k` labels: how many labels the suffix
+  has (from bit 2), whether a rule says so (bit 0), and whether it's a company's
+  (bit 1). Under 0 when nothing can change it any more. `flags` are the rules for
+  these labels: see tables/suffixes.bx. The longest rule counts.
+*/
+@inline
+private fn after_rule(best: Int, flags: Int, k: Int, more: Bool, public: Bool) -> Int {
+  let which = public ? flags & ~(flags >> 3) & 7 : flags & 7
+  if which & 4 != 0 {
+    return -((k - 1) << 2 | 1 | (flags >> 5 & 1) << 1)
+  }
+  if which & 2 != 0 and more {
+    return (k + 1) << 2 | 1 | (flags >> 4 & 1) << 1
+  }
+
+  // `*.ck` two steps ago counts more than a rule for fewer labels.
+  if which & 1 != 0 and best >> 2 <= k {
+    return k << 2 | 1 | (flags >> 3 & 1) << 1
+  }
+  best
+}
+
+@inline
+private fn mixed(before: Int, byte: Int) -> Int {
+  ((before ^ byte) * 16777619) & 0xFFFFFFFF
+}
+
+@inline
+private fn start_of(group: Int) -> Int {
+  let at = 3 * group
+  suffixes.STARTS.byte(at) * 4096 + suffixes.STARTS.byte(at + 1) * 64 + suffixes.STARTS.byte(at + 2) - 199728
+}
+
+// The rules for the name that starts at `from`; 0 for none.
+@inline
+private fn flags_of(name: String, from: Int, number: Int) -> Int {
+  let group = (number >> 12) & 4095
+  let at = start_of(group)
+  match group >> 10 {
+    0 -> flags_in(suffixes.NAMES_0, at, name, from)
+    1 -> flags_in(suffixes.NAMES_1, at, name, from)
+    2 -> flags_in(suffixes.NAMES_2, at, name, from)
+    _ -> flags_in(suffixes.NAMES_3, at, name, from)
+  }
+}
+
+private fn flags_in(names: String, start: Int, name: String, from: Int) -> Int {
+  let size = name.len() - from
+  var at = start
+  while names.byte(at) != 48 {
+    let its = names.byte(at + 1) * 64 + names.byte(at + 2) - 3120
+    if its == size {
+      var i = 0
+      while i < size and names.byte(at + 3 + i) == name.byte(from + i) {
+        i++
+      }
+      if i == size {
+        return names.byte(at) - 48
+      }
+    }
+    at += 3 + its
+  }
+  0
+}
+
+// The suffix of a name in ASCII, as `places` says it.
+private fn find(name: String, public: Bool) -> Int {
+  var best = 1 << 2
+  var number = 0
+  var k = 0
+  var i = name.len()
+  while i > 0 {
+    // One label more.
+    while i > 0 and name.byte(i - 1) != 46 {
+      i -= 1
+      number = mixed(number, name.byte(i))
+    }
+    k++
+    let after = after_rule(best, flags_of(name, i, number), k, i > 0, public)
+    if after < 0 {
+      return places(name, -after)
+    }
+    best = after
+    if k == suffixes.DEEPEST or i == 0 {
+      break
+    }
+    i -= 1
+    number = mixed(number, 46)
+  }
+  places(name, best)
+}
+
+// ================================================================ a newer list
+
+/*
+  A list from its text, as publicsuffix.org gives it: for a program that gets
+  the newest one by itself. Invalid when a rule can't be read, or when there are
+  none.
+*/
+fn from_text(text: String) -> SuffixList! {
+  var own: Map[String, Int] = {}
+  var deepest = 1
+  var private_part = false
+  var version = ""
+  var number = 0
+  for whole in text.split("\n") {
+    number++
+    let line = whole.trim()
+    if line.starts_with("//") {
+      private_part = private_part or line.contains("===BEGIN PRIVATE DOMAINS===")
+      if line.starts_with("// VERSION:") {
+        version = line.slice(11, line.len()).trim()
+      }
+      continue
+    }
+    if line == "" {
+      continue
+    }
+
+    var rule = line.replace("\t", " ").split(" ")[0]
+    var kind = 1
+    if rule.starts_with("*.") {
+      rule = rule.slice(2, rule.len())
+      kind = 2
+    } else if rule.starts_with("!") {
+      rule = rule.slice(1, rule.len())
+      kind = 4
+    }
+    let name = checks.REGISTERED.to_ascii(rule) catch e {
+      return Invalid("idna: line {number} of this suffix list: {e.message}", {"line": "{number}"})
+    }
+    own[name] = (own[name] ?? 0) | kind | (private_part ? kind << 3 : 0)
+    let labels = name.split(".").len()
+    deepest = labels > deepest ? labels : deepest
+  }
+  if own.len() == 0 {
+    return Invalid("idna: this suffix list has no rules")
+  }
+  SuffixList(own: own, deepest: deepest, version: version)
+}

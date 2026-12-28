@@ -1,0 +1,415 @@
+/*
+  characters: what tables/names.bx says of a character, and a text as a list of
+  characters.
+
+  Inside the package a character travels with what is known of it, in one Int:
+  the character in bits 0 to 20, its kind (see KINDS in the table) from bit 21
+  on. So nothing is looked up twice.
+*/
+
+import tables.names
+
+// The bidi classes, joining types and combining class that the rules ask for,
+// as KINDS numbers them.
+let L = 0
+let R = 1
+let AL = 2
+let AN = 3
+let EN = 4
+let NSM = 10
+
+// ================================================================ the tables
+
+// Numbers of 2 and 3 signs of 6 bits.
+@inline
+private fn two(text: String, at: Int) -> Int {
+  text.byte(at) * 64 + text.byte(at + 1) - 3120
+}
+
+@inline
+private fn three(text: String, at: Int) -> Int {
+  text.byte(at) * 4096 + text.byte(at + 1) * 64 + text.byte(at + 2) - 199728
+}
+
+// The number of a character: its kind under KINDS_COUNT, else the text that
+// takes its place.
+@inline
+private fn number(c: Int) -> Int {
+  if c >= 0x40000 {
+    return c >= 0xE0100 and c <= 0xE01EF ? 1 : 0
+  }
+  let a = two(names.INDEX, 2 * (c >> 9))
+  let b = two(names.MIDDLE, 2 * (a * 32 + ((c >> 4) & 31)))
+  two(names.LAST, 2 * (b * 16 + (c & 15)))
+}
+
+@inline
+private fn kind(number: Int) -> Int {
+  names.KINDS[number]
+}
+
+// A character with its kind. One that a name can't have as it is counts as not
+// allowed.
+@inline
+fn known(c: Int) -> Int {
+  let n = number(c)
+  let k = n < names.KINDS_COUNT ? kind(n) : 1
+  c | ((k & 3 == 0 ? k : 1) << 21)
+}
+
+@inline
+fn is_allowed(item: Int) -> Bool {
+  (item >> 21) & 3 == 0
+}
+
+@inline
+fn bidi(item: Int) -> Int {
+  (item >> 23) & 15
+}
+
+// U, L, R, D, T, C.
+@inline
+fn joining(item: Int) -> Int {
+  (item >> 27) & 7
+}
+
+@inline
+fn is_mark(item: Int) -> Bool {
+  (item >> 30) & 1 == 1
+}
+
+@inline
+fn class(item: Int) -> Int {
+  item >> 32
+}
+
+// Whether a text with this character may have to be composed.
+@inline
+private fn may_change(item: Int) -> Bool {
+  item >> 31 != 0
+}
+
+// ================================================================ UTF-8
+
+// The character that starts at `i`, and its size from bit 21 on.
+@inline
+private fn read(text: String, i: Int) -> Int {
+  let b = text.byte(i)
+  if b < 0x80 {
+    return b | (1 << 21)
+  }
+  if b < 0xE0 {
+    return ((b & 31) << 6) | (text.byte(i + 1) & 63) | (2 << 21)
+  }
+  if b < 0xF0 {
+    return ((b & 15) << 12) | ((text.byte(i + 1) & 63) << 6) | (text.byte(i + 2) & 63) | (3 << 21)
+  }
+  ((b & 7) << 18) | ((text.byte(i + 1) & 63) << 12) | ((text.byte(i + 2) & 63) << 6) | (text.byte(i + 3) & 63) | (4 << 21)
+}
+
+// The characters as they are, with their kinds. For names that must not be
+// changed.
+fn as_they_are(text: String) -> List[Int] {
+  var out: List[Int] = []
+  var i = 0
+  while i < text.len() {
+    let c = read(text, i)
+    out.push(known(c & 0x1FFFFF))
+    i += c >> 21
+  }
+  out
+}
+
+// The items from `from` to `to` as UTF-8.
+@noinline
+fn write(items: List[Int], from: Int, to: Int) -> List[Byte] {
+  var size = 0
+  for i in from..to {
+    let c = items[i] & 0x1FFFFF
+    size += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4
+  }
+
+  var out: List[Byte] = List.filled(size, 0)
+  var o = 0
+  for i in from..to {
+    let c = items[i] & 0x1FFFFF
+    if c < 0x80 {
+      out[o] = c & 127
+      o += 1
+    } else if c < 0x800 {
+      out[o] = 0xC0 | (c >> 6 & 31)
+      out[o + 1] = 0x80 | (c & 63)
+      o += 2
+    } else if c < 0x10000 {
+      out[o] = 0xE0 | (c >> 12 & 15)
+      out[o + 1] = 0x80 | (c >> 6 & 63)
+      out[o + 2] = 0x80 | (c & 63)
+      o += 3
+    } else {
+      out[o] = 0xF0 | (c >> 18 & 7)
+      out[o + 1] = 0x80 | (c >> 12 & 63)
+      out[o + 2] = 0x80 | (c >> 6 & 63)
+      out[o + 3] = 0x80 | (c & 63)
+      o += 4
+    }
+  }
+  out
+}
+
+// ================================================================ mapping
+
+/*
+  UTS #46, section 4, step 1: small letters for capitals, one form for the many
+  of a letter, nothing for what can't be seen.
+*/
+private fn mapped(text: String) -> List[Int] {
+  var out: List[Int] = []
+  var i = 0
+  while i < text.len() {
+    // The letters a to z have nothing in their kind: all its bits are 0.
+    let b = text.byte(i)
+    if b >= 97 and b <= 122 {
+      out.push(b)
+      i++
+      continue
+    }
+    let read = read(text, i)
+    let c = read & 0x1FFFFF
+    i += read >> 21
+
+    let n = number(c)
+    if n < names.KINDS_COUNT {
+      let k = kind(n)
+      if k & 3 < 2 {
+        out.push(c | (k << 21))
+      } else if k & 3 == 3 {
+        out.push(known(c + 1))
+      }
+      continue
+    }
+
+    let what = three(names.TEXTS, 3 * (n - names.KINDS_COUNT))
+    if n - names.KINDS_COUNT < names.ONES_COUNT {
+      out.push(known(what))
+      continue
+    }
+    for j in 0..what & 31 {
+      out.push(known(three(names.POOL, 3 * ((what >> 5) + j))))
+    }
+  }
+  out
+}
+
+// The name as UTS #46 writes it before looking at its labels: mapped, and
+// composed (NFC).
+@noinline
+fn prepared(text: String) -> List[Int] {
+  let items = mapped(text)
+  if needs_composing(items, 0, items.len()) {
+    return composed(items)
+  }
+  items
+}
+
+// ================================================================ composing (NFC)
+
+@inline
+fn needs_composing(items: List[Int], from: Int, to: Int) -> Bool {
+  for i in from..to {
+    if may_change(items[i]) {
+      return true
+    }
+  }
+  false
+}
+
+// The row of PAIRS for a character, or -1.
+@noinline
+private fn row_of(c: Int) -> Int {
+  var low = 0
+  var high = names.PAIRS_COUNT
+  while low < high {
+    let half = (low + high) / 2
+    let there = three(names.PAIRS, 9 * half)
+    if there == c {
+      return half
+    }
+    if there < c {
+      low = half + 1
+    } else {
+      high = half
+    }
+  }
+  -1
+}
+
+// The character that two make together, or -1.
+@noinline
+private fn together(a: Int, b: Int) -> Int {
+  // Hangul: a consonant and a vowel, then maybe another consonant.
+  if a >= 0x1100 and a < 0x1113 and b >= 0x1161 and b < 0x1176 {
+    return 0xAC00 + ((a - 0x1100) * 21 + b - 0x1161) * 28
+  }
+  if a >= 0xAC00 and a < 0xD7A4 and (a - 0xAC00) % 28 == 0 and b > 0x11A7 and b < 0x11C3 {
+    return a + b - 0x11A7
+  }
+
+  let wanted = (a << 18) | b
+  var low = 0
+  var high = names.PAIRS_COUNT
+  while low < high {
+    let half = (low + high) / 2
+    let row = 9 * two(names.BY_PARTS, 2 * half)
+    let there = (three(names.PAIRS, row + 3) << 18) | three(names.PAIRS, row + 6)
+    if there == wanted {
+      return three(names.PAIRS, row)
+    }
+    if there < wanted {
+      low = half + 1
+    } else {
+      high = half
+    }
+  }
+  -1
+}
+
+// Every character taken apart (é is e and an accent), marks as they come.
+@noinline
+private fn taken_apart(items: List[Int]) -> List[Int] {
+  var out: List[Int] = []
+  for item in items {
+    let c = item & 0x1FFFFF
+    if c < 0xC0 {
+      out.push(item)
+      continue
+    }
+    if c >= 0xAC00 and c < 0xD7A4 {
+      let s = c - 0xAC00
+      out.push(known(0x1100 + s / 588))
+      out.push(known(0x1161 + s % 588 / 28))
+      if s % 28 > 0 {
+        out.push(known(0x11A7 + s % 28))
+      }
+      continue
+    }
+
+    // Up to four characters: the first part may have parts itself.
+    var row = row_of(c)
+    if row < 0 {
+      out.push(item)
+      continue
+    }
+    var parts = 0
+    var count = 0
+    var first = c
+    while row >= 0 {
+      parts = (parts << 18) | three(names.PAIRS, 9 * row + 6)
+      count++
+      first = three(names.PAIRS, 9 * row + 3)
+      row = row_of(first)
+    }
+    out.push(known(first))
+    for j in 0..count {
+      out.push(known((parts >> (18 * j)) & 0x3FFFF))
+    }
+  }
+  out
+}
+
+// Marks after a letter in the order of their classes, those of one class as
+// they came.
+@noinline
+private fn in_order(items: List[Int]) -> List[Int] {
+  var out: List[Int] = []
+  var i = 0
+  while i < items.len() {
+    let start = i
+    while i < items.len() and class(items[i]) > 0 {
+      i++
+    }
+
+    if i - start < 32 {
+      for j in start..i {
+        out.push(items[j])
+        var k = out.len() - 1
+        while k > start and class(out[k - 1]) > class(items[j]) {
+          out[k] = out[k - 1]
+          k -= 1
+        }
+        out[k] = items[j]
+      }
+    } else {
+      // Many marks on one letter: nobody writes that, and somebody may send it.
+      for wanted in 1..256 {
+        for j in start..i {
+          if class(items[j]) == wanted {
+            out.push(items[j])
+          }
+        }
+      }
+    }
+
+    // The letter that ends them.
+    if i < items.len() {
+      out.push(items[i])
+      i++
+    }
+  }
+  out
+}
+
+// NFD: characters taken apart, and marks in their order.
+@noinline
+fn apart(items: List[Int]) -> List[Int] {
+  let parts = taken_apart(items)
+  in_order(parts)
+}
+
+// NFC.
+@noinline
+fn composed(items: List[Int]) -> List[Int] {
+  let parts = apart(items)
+  var out: List[Int] = []
+  var letter = -1
+
+  // The class of the mark before; -1 right after a letter.
+  var before = -1
+  for item in parts {
+    let its = class(item)
+
+    // It joins the last letter when it's one that does (bit 10 of its kind), and
+    // no mark between them is in the way.
+    let one = letter >= 0 and before < its and (item >> 31) & 1 == 1 ? together(out[letter] & 0x1FFFFF, item & 0x1FFFFF) : -1
+    if one >= 0 {
+      out[letter] = known(one)
+      continue
+    }
+    if its == 0 {
+      letter = out.len()
+      before = -1
+    } else {
+      before = its
+    }
+    out.push(item)
+  }
+  out
+}
+
+// Whether composing would change nothing from `from` to `to`.
+@noinline
+fn is_composed(items: List[Int], from: Int, to: Int) -> Bool {
+  var label: List[Int] = []
+  for i in from..to {
+    label.push(items[i])
+  }
+  let better = composed(label)
+  if better.len() != label.len() {
+    return false
+  }
+  for i in 0..label.len() {
+    if better[i] != label[i] {
+      return false
+    }
+  }
+  true
+}

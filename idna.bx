@@ -1,0 +1,125 @@
+/*
+  idna: internet names in every alphabet.
+
+    import idna
+
+    idna.to_ascii("Café.example")              // "xn--caf-dma.example", for machines
+    idna.to_unicode("xn--caf-dma.example")     // "café.example", for people
+    idna.registrable("www.cafe.qc.ca")         // "cafe.qc.ca"
+    idna.looks_like("рaypal.com", "paypal.com")  // true: that `р` is Cyrillic
+
+  What's inside, by folder:
+
+    names/      the rules of UTS #46, and punycode
+    looks/      names that look like others (UTS #39)
+    suffixes/   the public suffix list
+    unicode/    what is known of each character, and composing (NFC)
+    tables/     the data, made by tools/
+
+  A program carries only the tables it uses. Nothing here needs a permission.
+*/
+
+import names.{bootstring, codes}
+import tables.names
+import unicode.characters.{as_they_are, write}
+
+export looks.alike.{Mixing, alphabets, display, display_when, is_safe, looks_like, mixing, skeleton}
+export names.checks.{Found, Hyphens, Lengths, Problem, Profile, Reading, Rules, Signs}
+export suffixes.list.{Parts, SuffixList}
+
+// The version of Unicode that the rules follow.
+let UNICODE = names.UNICODE
+
+// ================================================================ a name, both ways
+
+// The name in ASCII, as the DNS has it: "café.ca" is "xn--caf-dma.ca". Fails
+// with Invalid when it can't be a host's name.
+fn to_ascii(name: String) -> String! {
+  checks.of("lookup").to_ascii(name)
+}
+
+// The name in its own letters, whichever way it came. To show it to people,
+// take `display`: letters can deceive.
+fn to_unicode(name: String) -> String! {
+  checks.of("lookup").to_unicode(name)
+}
+
+// `to_unicode` that never fails: what could be made of the name, and every
+// problem.
+fn read(name: String) -> Reading {
+  checks.of("lookup").read(name)
+}
+
+// The rules of a profile, to use or to change:
+// idna.rules("browser").to_ascii(name), idna.rules("lookup").allowing("_").
+fn rules(profile: Profile) -> Rules {
+  checks.of(profile)
+}
+
+// What was wrong with a name, from the failure `to_ascii` gave; none when the
+// failure is about something else.
+fn problem(e: Error) -> Problem? {
+  let text = e.fields["problem"] ?? ""
+  match Problem.from(text) {
+    ok(p) -> p
+    err(_) -> none
+  }
+}
+
+// ================================================================ punycode
+
+// One text in punycode, without `xn--` and without any rule: "café" is
+// "caf-dma".
+fn punycode(text: String) -> String! {
+  let items = as_they_are(text)
+  if items.len() > checks.MOST {
+    return Invalid("idna: punycode of {items.len()} characters; {checks.MOST} at most", {"problem": "long-label"})
+  }
+  var out = bootstring.write(items, items.len(), codes.ONE_TEXT, checks.MOST)
+  out.truncate(out.len() - 1)
+  out.to_bytes().to_string() ?? ""
+}
+
+// The text of a punycode one. Capitals of ASCII stay.
+fn read_punycode(text: String) -> String! {
+  let items = as_they_are(text)
+  let read = bootstring.read(items, codes.ONE_TEXT, checks.MOST)
+  if read[read.len() - 2] != codes.READ {
+    return Invalid("idna: this isn't punycode", {"problem": "punycode"})
+  }
+  write(read, 0, read.len() - 2).to_bytes().to_string() ?? ""
+}
+
+// ================================================================ what somebody registered
+
+// The part of a name that somebody registered: "cafe.qc.ca" for
+// "www.cafe.qc.ca". Invalid when the name is a suffix itself.
+fn registrable(name: String) -> String! {
+  list.SuffixList().registrable(name)
+}
+
+// What people register names under: "qc.ca" for "www.cafe.qc.ca".
+fn public_suffix(name: String) -> String! {
+  list.SuffixList().suffix(name)
+}
+
+// The name cut in its parts: before, registrable and suffix.
+fn split(name: String) -> Parts! {
+  list.SuffixList().parts(name)
+}
+
+// Whether two names belong to the same registered one, as browsers ask before
+// they share a cookie.
+fn same_site(a: String, b: String) -> Bool {
+  list.SuffixList().same_site(a, b)
+}
+
+// The list of this package, for its settings.
+fn suffixes() -> SuffixList {
+  list.SuffixList()
+}
+
+// A newer list, from the text that publicsuffix.org gives.
+fn suffix_list(text: String) -> SuffixList! {
+  list.from_text(text)
+}

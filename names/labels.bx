@@ -1,0 +1,291 @@
+/*
+  labels: the parts of a name between its dots, and the rules each one must
+  follow: UTS #46, sections 4 and 4.1, with the rules of RFC 5892 for joiners
+  and RFC 5893 for names from right to left.
+
+  A name is a list of characters with their kinds (unicode/characters.bx).
+*/
+
+import names.{bootstring}
+import names.codes.{
+  AS_IT_IS,
+  BIDI,
+  CHARACTER,
+  DIRECTION,
+  DOT,
+  HYPHEN,
+  HYPHENS,
+  HYPHENS_ENDS,
+  HYPHENS_INSIDE,
+  JOINER,
+  JOINERS,
+  KEEP_PUNYCODE,
+  MARK,
+  NOT_COMPOSED,
+  PUNYCODE,
+  RAW,
+  READ,
+  SIGN,
+  UNREADABLE,
+  char,
+  end_of_label,
+  has_prefix,
+  is_ascii
+}
+import unicode.characters.{
+  AL,
+  AN,
+  EN,
+  L,
+  NSM,
+  R,
+  bidi,
+  class,
+  is_allowed,
+  is_composed,
+  is_mark,
+  joining,
+  needs_composing,
+  prepared,
+  write
+}
+
+// ================================================================ the usual name
+
+/*
+  A name of a-z, 0-9 and hyphens needs no tables: 0 when it's right as it is, 1
+  when it only needs small letters, 2 when it takes the long way, because there's
+  something else in it or something to say about it. `signs` has a 1 for each
+  sign of ASCII that may stand in a name.
+*/
+fn quick(text: String, signs: String, settings: Int) -> Int {
+  let n = text.len()
+  var start = 0
+  var capitals = 0
+  if n == 0 or n > 253 {
+    return 2
+  }
+
+  for i in 0..n + 1 {
+    let b = i < n ? text.byte(i) : DOT
+    if b == DOT {
+      let size = i - start
+      if size == 0 or size > 63 {
+        return 2
+      }
+      let ends = text.byte(start) == HYPHEN or text.byte(i - 1) == HYPHEN
+      let inside = size > 3 and text.byte(start + 2) == HYPHEN and text.byte(start + 3) == HYPHEN
+      if inside and (settings & HYPHENS_INSIDE != 0 or (text.byte(start) | 32) == 120 and (text.byte(start + 1) | 32) == 110) {
+        return 2
+      }
+      if ends and settings & HYPHENS_ENDS != 0 {
+        return 2
+      }
+      start = i + 1
+      continue
+    }
+    if b >= 0x80 {
+      return 2
+    }
+    let capital = b >= 65 and b <= 90
+    capitals = capital ? 1 : capitals
+    if signs.byte(capital ? b + 32 : b) != 49 {
+      return 2
+    }
+  }
+  capitals
+}
+
+// ================================================================ one label
+
+// RFC 5892, appendix A: joiners that can't be seen, only where they change how
+// letters look.
+@noinline
+private fn joiner_is_right(items: List[Int], from: Int, to: Int, at: Int) -> Bool {
+  // After a virama, which marks that no vowel follows.
+  if at > from and class(items[at - 1]) == 9 {
+    return true
+  }
+  if char(items[at]) == 0x200D {
+    return false
+  }
+
+  // Between two letters that would join, whatever marks stand between.
+  var i = at - 1
+  while i >= from and joining(items[i]) == 4 {
+    i -= 1
+  }
+  if i < from or (joining(items[i]) != 1 and joining(items[i]) != 3) {
+    return false
+  }
+  i = at + 1
+  while i < to and joining(items[i]) == 4 {
+    i++
+  }
+  i < to and (joining(items[i]) == 2 or joining(items[i]) == 3)
+}
+
+// The first rule that a label breaks; 0 when it's right. `state` says how it was
+// written (names/codes.bx).
+@noinline
+private fn problem(items: List[Int], from: Int, to: Int, signs: String, settings: Int, state: Int) -> Int {
+  if state == READ and is_ascii(items, from, to) or state == UNREADABLE and (settings & KEEP_PUNYCODE == 0 or not is_ascii(items, from, to)) {
+    return PUNYCODE
+  }
+  if settings & RAW != 0 or state == UNREADABLE or from == to {
+    return 0
+  }
+  if state == READ and needs_composing(items, from, to) and not is_composed(items, from, to) {
+    return NOT_COMPOSED
+  }
+
+  if settings & HYPHENS_INSIDE != 0 and to - from >= 4 and char(items[from + 2]) == HYPHEN and char(items[from + 3]) == HYPHEN {
+    return HYPHENS
+  }
+  if settings & HYPHENS_ENDS != 0 and (char(items[from]) == HYPHEN or char(items[to - 1]) == HYPHEN) {
+    return HYPHENS
+  }
+  if has_prefix(items, from, to) {
+    return PUNYCODE
+  }
+  if is_mark(items[from]) {
+    return MARK
+  }
+
+  for i in from..to {
+    let c = char(items[i])
+    if c < 0x80 {
+      if signs.byte(c) != 49 {
+        return c >= 65 and c <= 90 ? CHARACTER : SIGN
+      }
+    } else if not is_allowed(items[i]) {
+      return CHARACTER
+    } else if settings & JOINERS != 0 and (c == 0x200C or c == 0x200D) and not joiner_is_right(items, from, to, i) {
+      return JOINER
+    }
+  }
+  0
+}
+
+// ================================================================ from right to left
+
+// Whether something in the name is written from right to left. Then every label
+// must follow RFC 5893, so that the parts of a name can't change places on a
+// screen.
+private fn goes_left(items: List[Int], size: Int) -> Bool {
+  for i in 0..size {
+    let item = items[i]
+    if char(item) > 0x58F {
+      let its = bidi(item)
+      if its == R or its == AL or its == AN {
+        return true
+      }
+    }
+  }
+  false
+}
+
+// RFC 5893, section 2, its six rules in order.
+@noinline
+private fn direction_is_right(items: List[Int], from: Int, to: Int) -> Bool {
+  let first = bidi(items[from])
+  if first != L and first != R and first != AL {
+    return false
+  }
+
+  // Letters and digits of this direction, and what else may stand between.
+  let left = first != L
+  var european = false
+  var arabic = false
+  for i in from..to {
+    let its = bidi(items[i])
+    european = european or its == EN
+    arabic = arabic or its == AN
+    let letter = left ? its == R or its == AL or its == AN : its == L
+    if not letter and (its < EN or its > NSM) {
+      return false
+    }
+  }
+  if left and european and arabic {
+    return false
+  }
+
+  // Marks aside, it ends with a letter or a digit.
+  var end = to - 1
+  while end > from and bidi(items[end]) == NSM {
+    end -= 1
+  }
+  let last = bidi(items[end])
+  last == EN or (left ? last == R or last == AL or last == AN : last == L)
+}
+
+// ================================================================ the whole name
+
+/*
+  Section 4, step 4, for what bootstring.read gives: one number for each problem,
+  what it is, and from bit 8 on the number of its label, from 0.
+*/
+@noinline
+fn problems(items: List[Int], signs: String, settings: Int) -> List[Int] {
+  var out: List[Int] = []
+  let labels = items[items.len() - 1]
+  let size = items.len() - 1 - labels
+  let left = settings & BIDI != 0 and goes_left(items, size)
+  var from = 0
+  for label in 0..labels {
+    let to = end_of_label(items, from, size)
+    let what = problem(items, from, to, signs, settings, items[size + label])
+    if what > 0 {
+      out.push(what | (label << 8))
+    }
+    if left and to > from and not direction_is_right(items, from, to) {
+      out.push(DIRECTION | (label << 8))
+    }
+    from = to + 1
+  }
+  out
+}
+
+/*
+  All of it for a name that is right, in ASCII or in its own letters: the text,
+  then a 0. Anything else at the end means that there is something to say, and
+  the long way says what.
+*/
+fn straight(name: String, signs: String, settings: Int, most: Int, in_letters: Bool) -> List[Byte] {
+  var items = prepared(name)
+  let size = items.len()
+  var labels = 1
+  var encoded = has_prefix(items, 0, size)
+  for i in 0..size {
+    if char(items[i]) == DOT {
+      labels++
+      encoded = encoded or has_prefix(items, i + 1, size)
+    }
+  }
+  if encoded {
+    let read = bootstring.read(items, settings, most)
+    return finished(read, signs, settings, most, in_letters)
+  }
+
+  // What bootstring.read would give.
+  for _ in 0..labels {
+    items.push(AS_IT_IS)
+  }
+  items.push(labels)
+  finished(items, signs, settings, most, in_letters)
+}
+
+@noinline
+private fn finished(read: List[Int], signs: String, settings: Int, most: Int, in_letters: Bool) -> List[Byte] {
+  let wrong = problems(read, signs, settings)
+  if wrong.len() > 0 {
+    return [1]
+  }
+  let size = read.len() - 1 - read[read.len() - 1]
+  if in_letters {
+    var text = write(read, 0, size)
+    text.push(0)
+    return text
+  }
+  bootstring.write(read, size, settings, most)
+}

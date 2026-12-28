@@ -1,0 +1,72 @@
+/*
+  codes: the settings and the problems as numbers, for the functions that only
+  compute. names/checks.bx has their names.
+*/
+
+// ================================================================ problems
+
+let CHARACTER = 1
+let SIGN = 2
+let HYPHENS = 3
+let PUNYCODE = 4
+let NOT_COMPOSED = 5
+let MARK = 6
+let JOINER = 7
+let DIRECTION = 8
+let EMPTY = 9
+let LONG_LABEL = 10
+let LONG_NAME = 11
+
+// ================================================================ settings, as bits
+
+let HYPHENS_INSIDE = 1
+let HYPHENS_ENDS = 2
+let JOINERS = 4
+let BIDI = 8
+let KEEP_PUNYCODE = 16
+let RAW = 32
+let ROOT_DOT = 64
+let LENGTHS = 128
+
+// The whole text is one label, dots included, and `xn--` isn't written or read.
+let ONE_TEXT = 256
+
+// ================================================================ how a label was written
+
+let AS_IT_IS = 0
+let READ = 1
+let UNREADABLE = 2
+
+// ================================================================ signs
+
+let DOT = 46
+let HYPHEN = 45
+
+@inline
+fn char(item: Int) -> Int {
+  item & 0x1FFFFF
+}
+
+@inline
+fn end_of_label(items: List[Int], from: Int, size: Int) -> Int {
+  var to = from
+  while to < size and char(items[to]) != DOT {
+    to++
+  }
+  to
+}
+
+@inline
+fn is_ascii(items: List[Int], from: Int, to: Int) -> Bool {
+  var all = 0
+  for i in from..to {
+    all = all | char(items[i])
+  }
+  all < 0x80
+}
+
+// `xn--`, which says that a label is in punycode.
+@inline
+fn has_prefix(items: List[Int], from: Int, to: Int) -> Bool {
+  to - from >= 4 and char(items[from]) | 32 == 120 and char(items[from + 1]) | 32 == 110 and char(items[from + 2]) == HYPHEN and char(items[from + 3]) == HYPHEN
+}

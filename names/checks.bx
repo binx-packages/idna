@@ -1,0 +1,403 @@
+/*
+  checks: what a name must follow, and the work itself: a name in ASCII for
+  machines, and in its own letters for people.
+*/
+
+import names.{bootstring, codes, labels}
+import unicode.characters.{as_they_are, prepared, write}
+
+// ================================================================ the choices
+
+// Rules for a purpose. `idna.rules("browser")` gives them, to use or to change.
+enum Profile {
+  Lookup = "lookup"
+  Browser = "browser"
+  Strict = "strict"
+  Registration = "registration"
+  Raw = "punycode"
+}
+
+// Which signs of ASCII a name may have: "host" (a-z, 0-9 and hyphens), "url"
+// (all but those that mean something in an address: / : ? # @ and others) or
+// "any".
+enum Signs {
+  Host = "host"
+  UrlSigns = "url"
+  AnySigns = "any"
+}
+
+// Where hyphens may stand: "everywhere", "inside" (not first or last) or
+// "strict" (nor in the third and fourth place together, as in `ab--c`).
+enum Hyphens {
+  Everywhere = "everywhere"
+  Inside = "inside"
+  StrictHyphens = "strict"
+}
+
+// The lengths that the DNS allows, 1 to 63 for a label and 253 for the name:
+// "strict", "root-dot" (a dot at the end is fine) or "any".
+enum Lengths {
+  StrictLengths = "strict"
+  RootDot = "root-dot"
+  AnyLength = "any"
+}
+
+// What is wrong with a name. `idna.problem(e)` gives it for a failure.
+enum Problem {
+  BadCharacter = "character"
+  BadSign = "sign"
+  BadHyphen = "hyphen"
+  BadPunycode = "punycode"
+  NotComposed = "not-composed"
+  BadMark = "mark"
+  BadJoiner = "joiner"
+  BadDirection = "direction"
+  EmptyLabel = "empty"
+  LongLabel = "long-label"
+  LongName = "long-name"
+  NotMapped = "not-mapped"
+}
+
+// A problem, and the label it is in: 0 is the first.
+type Found {
+  problem: Problem
+  label: Int
+}
+
+// A name read in spite of its problems.
+type Reading {
+  text: String
+  problems: List[Found]
+
+  fn is_right(self) -> Bool {
+    self.problems.len() == 0
+  }
+}
+
+// ================================================================ the rules
+
+// One sign for each of ASCII's 128: 1 when a name may have it.
+let HOST_SIGNS = "00000000000000000000000000000000000000000000010011111111110000000000000000000000000000000000000001111111111111111111111111100000"
+let URL_SIGNS = "00000000000000000000000000000000011010111111111011111111110101000000000000000000000000000000000111111111111111111111111111110110"
+let ANY_SIGNS = "11111111111111111111111111111111111111111111111111111111111111111000000000000000000000000001111111111111111111111111111111111111"
+
+// Characters in one label, before and after punycode.
+let MOST = 1000
+
+/*
+  - signs      which signs of ASCII a name may have
+  - settings   the others, as bits (see names/codes.bx)
+  - old        the mapping of 2003: ß is ss
+  - unmapped   a name must come as it is written in the DNS
+  - no_dots    dots at the beginning are left out
+  - most       characters in one label
+*/
+type Rules {
+  signs_table: String = HOST_SIGNS
+  settings: Int
+  old: Bool = false
+  unmapped: Bool = false
+  no_dots: Bool = false
+  most: Int = MOST
+
+  // ================================================================ settings
+
+  // "host" (a-z, 0-9, hyphens), "url" or "any".
+  fn signs(self, signs: Signs) -> Rules {
+    var r = self
+    r.signs_table = match signs {
+      Host -> HOST_SIGNS
+      UrlSigns -> URL_SIGNS
+      AnySigns -> ANY_SIGNS
+    }
+    r
+  }
+
+  // More signs of ASCII: `.allowing("_")` for names such as _dmarc.
+  fn allowing(self, signs: String) -> Rules {
+    self.with_signs(signs, 49)
+  }
+
+  // Fewer signs of ASCII.
+  fn forbidding(self, signs: String) -> Rules {
+    self.with_signs(signs, 48)
+  }
+
+  private fn with_signs(self, signs: String, value: Int) -> Rules {
+    var table = self.signs_table.to_bytes().to_list()
+    for i in 0..signs.len() {
+      let b = signs.byte(i)
+      if b > 127 or b == codes.DOT or (b >= 65 and b <= 90) {
+        panic("idna: only small letters, digits and signs of ASCII are allowed or forbidden, not \"{signs}\"")
+      }
+      table[b] = value
+    }
+    var r = self
+    r.signs_table = table.to_bytes().to_string() ?? ""
+    r
+  }
+
+  // "everywhere", "inside" or "strict".
+  fn hyphens(self, hyphens: Hyphens) -> Rules {
+    let bits = match hyphens {
+      Everywhere -> 0
+      Inside -> codes.HYPHENS_ENDS
+      StrictHyphens -> codes.HYPHENS_ENDS | codes.HYPHENS_INSIDE
+    }
+    self.set(codes.HYPHENS_ENDS | codes.HYPHENS_INSIDE, bits)
+  }
+
+  // "strict", "root-dot" or "any".
+  fn lengths(self, lengths: Lengths) -> Rules {
+    let bits = match lengths {
+      StrictLengths -> codes.LENGTHS
+      RootDot -> codes.LENGTHS | codes.ROOT_DOT
+      AnyLength -> 0
+    }
+    self.set(codes.LENGTHS | codes.ROOT_DOT, bits)
+  }
+
+  // Whether joiners, which can't be seen, are looked at (CheckJoiners).
+  fn check_joiners(self, yes: Bool) -> Rules {
+    self.set(codes.JOINERS, yes ? codes.JOINERS : 0)
+  }
+
+  // Whether names from right to left follow RFC 5893 (CheckBidi).
+  fn check_direction(self, yes: Bool) -> Rules {
+    self.set(codes.BIDI, yes ? codes.BIDI : 0)
+  }
+
+  // A label that begins with xn-- and isn't punycode stays as it is
+  // (IgnoreInvalidPunycode).
+  fn keep_bad_punycode(self) -> Rules {
+    self.set(codes.KEEP_PUNYCODE, codes.KEEP_PUNYCODE)
+  }
+
+  // The mapping of 2003: ß becomes ss, ς becomes σ, joiners go away
+  // (Transitional_Processing). Nobody should need it any more.
+  fn transitional(self) -> Rules {
+    var r = self
+    r.old = true
+    r
+  }
+
+  // A name must come as it is written in the DNS: `CAFÉ.example` is refused.
+  fn already_mapped(self) -> Rules {
+    var r = self
+    r.unmapped = true
+    r
+  }
+
+  // Dots at the beginning are left out.
+  fn without_leading_dots(self) -> Rules {
+    var r = self
+    r.no_dots = true
+    r
+  }
+
+  // The most characters in one label. Punycode takes time that grows with the
+  // square of it.
+  fn max_label(self, characters: Int) -> Rules {
+    if characters < 1 {
+      panic("idna: a label of {characters} characters")
+    }
+    var r = self
+    r.most = characters
+    r
+  }
+
+  private fn set(self, which: Int, value: Int) -> Rules {
+    var r = self
+    r.settings = r.settings & ~which | value
+    r
+  }
+
+  // ================================================================ the work
+
+  // The name in ASCII, as the DNS has it: "café.ca" is "xn--caf-dma.ca". Fails
+  // with Invalid when a rule is broken.
+  fn to_ascii(self, name: String) -> String! {
+    match self.quickly(name, false) {
+      some(text) -> return text
+      none -> {}
+    }
+    let got = self.ascii(name)
+    self.pass(name, got)?
+    got.text
+  }
+
+  // The name in its own letters, whichever way it came.
+  fn to_unicode(self, name: String) -> String! {
+    match self.quickly(name, true) {
+      some(text) -> return text
+      none -> {}
+    }
+    let got = self.read(name)
+    self.pass(name, got)?
+    got.text
+  }
+
+  // `to_unicode` that doesn't fail: what could be made of the name, and every
+  // problem.
+  fn read(self, name: String) -> Reading {
+    let work = self.work(name)
+    let text = write(work.items, 0, work.size).to_bytes().to_string() ?? ""
+    Reading(text, work.problems)
+  }
+
+  // `to_ascii` that doesn't fail.
+  fn ascii(self, name: String) -> Reading {
+    let work = self.work(name)
+    var problems = work.problems
+    var out = bootstring.write(work.items, work.size, self.settings, self.most)
+
+    let count = out[out.len() - 1]
+    let size = out.len() - 1 - 4 * count
+    for i in 0..count {
+      let at = size + 4 * i
+      problems.push(found(out[at] | (out[at + 1] << 8) | (out[at + 2] << 16) | (out[at + 3] << 24)))
+    }
+    out.truncate(size)
+    Reading(out.to_bytes().to_string() ?? "", problems)
+  }
+
+  // The name mapped and composed, its labels as they came: `xn--` stays.
+  fn mapping_only(self, name: String) -> String {
+    let items = prepared(self.old ? old_way(name) : name)
+    write(items, 0, items.len()).to_bytes().to_string() ?? ""
+  }
+
+  // The answer for a name that is right; none when the long way must say more.
+  private fn quickly(self, name: String, in_letters: Bool) -> String? {
+    if self.unmapped or self.no_dots or self.settings & codes.RAW != 0 {
+      return none
+    }
+    match labels.quick(name, self.signs_table, self.settings) {
+      0 -> name
+      1 -> name.lower()
+      _ -> {
+        var out = labels.straight(self.old ? old_way(name) : name, self.signs_table, self.settings, self.most, in_letters)
+        if out[out.len() - 1] != 0 {
+          return none
+        }
+        out.truncate(out.len() - 1)
+        out.to_bytes().to_string()
+      }
+    }
+  }
+
+  private fn work(self, name: String) -> Work {
+    let raw = self.settings & codes.RAW != 0
+    var items = raw ? as_they_are(name) : prepared(self.old ? old_way(name) : name)
+    let mapped = self.unmapped and text_of(items) != name
+    if self.no_dots {
+      items = without_dots(items)
+    }
+
+    var problems: List[Found] = []
+    let read = bootstring.read(items, self.settings, self.most)
+    for code in labels.problems(read, self.signs_table, self.settings) {
+      problems.push(found(code))
+    }
+    if mapped {
+      problems.push(Found(NotMapped, 0))
+    }
+
+    Work(read, read.len() - 1 - read[read.len() - 1], problems)
+  }
+
+  private fn pass(self, name: String, got: Reading) -> ! {
+    match got.problems.first() {
+      some(first) -> {
+        // The label as it was given, in small letters.
+        var items = self.unmapped ? as_they_are(name) : prepared(name)
+        items = self.no_dots ? without_dots(items) : items
+        say(text_of(items), got.text, first)
+      }
+      none -> {}
+    }
+  }
+}
+
+// The mapping of 2003, where it differs.
+private fn old_way(name: String) -> String {
+  name.replace("ß", "ss").replace("ẞ", "ss").replace("ς", "σ").replace("‍", "").replace("‌", "")
+}
+
+private fn text_of(items: List[Int]) -> String {
+  write(items, 0, items.len()).to_bytes().to_string() ?? ""
+}
+
+private type Work {
+  items: List[Int]
+  size: Int
+  problems: List[Found]
+}
+
+private fn without_dots(items: List[Int]) -> List[Int] {
+  var start = 0
+  while start < items.len() and items[start] & 0x1FFFFF == codes.DOT {
+    start++
+  }
+  items.slice(start, items.len())
+}
+
+private fn found(code: Int) -> Found {
+  let problem = match code & 255 {
+    1 -> BadCharacter
+    2 -> BadSign
+    3 -> BadHyphen
+    4 -> BadPunycode
+    5 -> NotComposed
+    6 -> BadMark
+    7 -> BadJoiner
+    8 -> BadDirection
+    9 -> EmptyLabel
+    10 -> LongLabel
+    _ -> LongName
+  }
+  Found(problem, code >> 8)
+}
+
+// The failure for a problem, in words: `name` as it was given, `text` as it came
+// out.
+private fn say(name: String, text: String, found: Found) -> ! {
+  let label = name.split(".")[found.label]
+  let shown = label.len() > 80 ? "a label" : "\"{label}\""
+  let why = match found.problem {
+    BadCharacter -> "{shown} has a character that a name can't have"
+    BadSign -> "{shown} has a sign that a name can't have"
+    BadHyphen -> "{shown} has a hyphen where it can't stand"
+    BadPunycode -> "{shown} begins with xn-- and isn't punycode"
+    NotComposed -> "{shown} has an accent apart from its letter"
+    BadMark -> "{shown} begins with an accent or another mark"
+    BadJoiner -> "{shown} has a joiner, which can't be seen, where it changes nothing"
+    BadDirection -> "{shown} would be read in a wrong order, because the name has letters from right to left"
+    EmptyLabel -> "there's nothing before, after or between two dots, or no name at all"
+    LongLabel -> "a label of a name has at most 63 characters in ASCII"
+    LongName -> "a name has at most 253 characters in ASCII"
+    NotMapped -> "this name isn't written as the DNS has it, which is \"{text.len() > 300 ? "..." : text}\""
+  }
+  Invalid("idna: {why}", {"problem": found.problem.text(), "label": "{found.label}"})
+}
+
+// ================================================================ the profiles
+
+let LOOKUP = Rules(settings: codes.HYPHENS_INSIDE | codes.HYPHENS_ENDS | codes.JOINERS | codes.BIDI | codes.LENGTHS | codes.ROOT_DOT)
+let BROWSER = Rules(URL_SIGNS, settings: codes.JOINERS | codes.BIDI)
+let STRICT = Rules(settings: codes.HYPHENS_INSIDE | codes.HYPHENS_ENDS | codes.JOINERS | codes.BIDI | codes.LENGTHS)
+let REGISTRATION = Rules(settings: codes.HYPHENS_INSIDE | codes.HYPHENS_ENDS | codes.JOINERS | codes.BIDI | codes.LENGTHS, unmapped: true)
+// A name that somebody can register, whatever its hyphens.
+let REGISTERED = Rules(URL_SIGNS, settings: codes.JOINERS | codes.BIDI | codes.LENGTHS)
+
+let RAW_RULES = Rules(ANY_SIGNS, settings: codes.RAW)
+
+fn of(profile: Profile) -> Rules {
+  match profile {
+    Lookup -> LOOKUP
+    Browser -> BROWSER
+    Strict -> STRICT
+    Registration -> REGISTRATION
+    Raw -> RAW_RULES
+  }
+}

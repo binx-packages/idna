@@ -1,0 +1,278 @@
+/*
+  bootstring: punycode, letters of every alphabet written with a-z, 0-9 and `-`
+  (RFC 3492). "café" is "caf-dma": the plain letters, a `-`, then which other
+  letters go where, as numbers.
+
+  The time grows with the square of a label's size, so a label of more than
+  `most` characters isn't written or read. The DNS takes at most 63.
+
+  Both functions do a whole name at once: a list made in a loop would leave the
+  part of BinX that is fastest.
+*/
+
+import names.codes.{
+  AS_IT_IS,
+  DOT,
+  EMPTY,
+  LENGTHS,
+  LONG_LABEL,
+  LONG_NAME,
+  ONE_TEXT,
+  READ,
+  ROOT_DOT,
+  UNREADABLE,
+  char,
+  end_of_label,
+  has_prefix,
+  is_ascii
+}
+import unicode.characters.{known}
+
+let BASE = 36
+
+// How much each number says: RFC 3492, section 6.1.
+@inline
+private fn adapted(delta: Int, points: Int, first: Bool) -> Int {
+  var d = delta / (first ? 700 : 2)
+  d += d / points
+  var k = 0
+  while d > 455 {
+    d = d / 35
+    k += 36
+  }
+  k + 36 * d / (d + 38)
+}
+
+@inline
+private fn threshold(k: Int, bias: Int) -> Int {
+  k <= bias ? 1 : k >= bias + 26 ? 26 : k - bias
+}
+
+@inline
+private fn letter(digit: Int) -> Int {
+  (digit < 26 ? digit + 97 : digit + 22) & 255
+}
+
+// The digit that a sign stands for; 99 for none.
+@inline
+private fn digit_of(c: Int) -> Int {
+  c >= 97 and c < 123 ? c - 97 : c >= 65 and c < 91 ? c - 65 : c >= 48 and c < 58 ? c - 22 : 99
+}
+
+// ================================================================ writing
+
+/*
+  The first `size` items in ASCII: every label with other letters as `xn--` and
+  punycode (UTS #46, section 4.2).
+
+  After the text come the problems of its lengths, 4 bytes each (little-endian),
+  and one byte with how many there are: at most 200, the others aren't worth
+  saying.
+*/
+@noinline
+fn write(items: List[Int], size: Int, settings: Int, most: Int) -> List[Byte] {
+  var out: List[Byte] = []
+  var problems: List[Int] = []
+  var from = 0
+  var label = 0
+  while from <= size {
+    let to = settings & ONE_TEXT != 0 ? size : end_of_label(items, from, size)
+    let start = out.len()
+
+    // The plain letters come first, whatever the label.
+    let ascii = is_ascii(items, from, to)
+    if not ascii and settings & ONE_TEXT == 0 {
+      out.push(120)
+      out.push(110)
+      out.push(45)
+      out.push(45)
+    }
+    var plain = 0
+    for i in from..to {
+      let c = char(items[i])
+      if c < 0x80 {
+        out.push(c & 127)
+        plain++
+      }
+    }
+    if plain > 0 and (not ascii or settings & ONE_TEXT != 0) {
+      out.push(45)
+    }
+
+    // The others from the lowest, each with how far it is from the one before.
+    var n = 0x80
+    var delta = 0
+    var bias = 72
+    var done = to - from > most ? to - from : plain
+    var next = 0x1FFFFF
+    if done < to - from {
+      for i in from..to {
+        let c = char(items[i])
+        next = c >= n and c < next ? c : next
+      }
+    }
+    while done < to - from {
+      delta += (next - n) * (done + 1)
+      n = next
+      next = 0x1FFFFF
+
+      for i in from..to {
+        let c = char(items[i])
+        next = c > n and c < next ? c : next
+        if c < n {
+          delta++
+        } else if c == n {
+          var q = delta
+          var k = BASE
+          while q >= threshold(k, bias) {
+            let t = threshold(k, bias)
+            out.push(letter(t + (q - t) % (BASE - t)))
+            q = (q - t) / (BASE - t)
+            k += BASE
+          }
+          out.push(letter(q))
+          bias = adapted(delta, done + 1, done == plain)
+          delta = 0
+          done++
+        }
+      }
+      delta++
+      n++
+    }
+
+    // The label after the last dot is the root: it may be empty when asked.
+    let length = out.len() - start
+    let root = to == size and label > 0 and settings & ROOT_DOT != 0
+    if (to - from > most and not ascii) or (length > 63 and settings & LENGTHS != 0) {
+      problems.push(LONG_LABEL | (label << 8))
+    }
+    if length == 0 and settings & LENGTHS != 0 and not root {
+      problems.push(EMPTY | (label << 8))
+    }
+    if to < size {
+      out.push(DOT)
+    }
+    from = to + 1
+    label++
+  }
+
+  let length = out.len()
+  let dotted = length > 0 and out[length - 1] == DOT ? 1 : 0
+  if settings & LENGTHS != 0 and length - dotted > 253 {
+    problems.push(LONG_NAME)
+  }
+
+  let count = problems.len() > 200 ? 200 : problems.len()
+  for i in 0..count {
+    for j in 0..4 {
+      out.push((problems[i] >> (8 * j)) & 255)
+    }
+  }
+  out.push(count)
+  out
+}
+
+// ================================================================ reading
+
+/*
+  The items of a name with its `xn--` labels read. Then one number for each label
+  (AS_IT_IS, READ or UNREADABLE: that one stays as it came), then how many labels
+  there are.
+*/
+@noinline
+fn read(items: List[Int], settings: Int, most: Int) -> List[Int] {
+  var out: List[Int] = []
+  var states: List[Int] = []
+  let size = items.len()
+  var from = 0
+  while from <= size {
+    let to = settings & ONE_TEXT != 0 ? size : end_of_label(items, from, size)
+    let start = out.len()
+    let encoded = settings & ONE_TEXT != 0 or has_prefix(items, from, to)
+    var state = encoded ? READ : AS_IT_IS
+
+    if encoded {
+      let first = settings & ONE_TEXT != 0 ? from : from + 4
+      if to - first > most or not is_ascii(items, from, to) {
+        state = UNREADABLE
+      }
+
+      // Up to the last `-`: the plain letters. At the very start it isn't one.
+      var end = to
+      while end > first and char(items[end - 1]) != 45 {
+        end -= 1
+      }
+      end = end == first + 1 ? first : end
+      for i in first..end - 1 {
+        out.push(items[i])
+      }
+
+      var n = 0x80
+      var place = 0
+      var bias = 72
+      var i = end
+      while i < to and state == READ {
+        // One number, its lowest digit first.
+        let old = place
+        var worth = 1
+        var k = BASE
+        var more = true
+        while more {
+          let digit = i < to ? digit_of(char(items[i])) : 99
+          i++
+          if digit == 99 or worth > 0x7FFFFFFF or digit * worth > 0x7FFFFFFF - place {
+            state = UNREADABLE
+            break
+          }
+          place += digit * worth
+          let t = threshold(k, bias)
+          more = digit >= t
+          worth = worth * (BASE - t)
+          k += BASE
+        }
+
+        let count = out.len() - start + 1
+        bias = adapted(place - old, count, old == 0)
+        n += place / count
+        place = place % count
+        if n > 0x10FFFF or (n >= 0xD800 and n < 0xE000) {
+          state = UNREADABLE
+        }
+        if state == READ {
+          // Room at `place`.
+          out.push(0)
+          var j = out.len() - 1
+          while j > start + place {
+            out[j] = out[j - 1]
+            j -= 1
+          }
+          out[j] = known(n)
+          place++
+        }
+      }
+    }
+
+    // As it came: over what was read of it, and further.
+    if state != READ {
+      for i in from..to {
+        let at = start + i - from
+        if at < out.len() {
+          out[at] = items[i]
+        } else {
+          out.push(items[i])
+        }
+      }
+    }
+    if to < size {
+      out.push(items[to])
+    }
+    states.push(state)
+    from = to + 1
+  }
+
+  for state in states {
+    out.push(state)
+  }
+  out.push(states.len())
+  out
+}

@@ -1,0 +1,307 @@
+/*
+  alike: names that try to look like others. Which alphabets a name mixes,
+  and what it looks like (UTS #39, Unicode's security mechanisms).
+
+  `рaypal` below has a Cyrillic `р`: a person can't see it, and this can.
+*/
+
+import names.{checks}
+import tables.looks
+import unicode.characters.{apart, as_they_are, known, prepared, write}
+
+/*
+  How a text mixes alphabets, the safest first (UTS #39, section 5.2). A program
+  that shows names stops at "high", as browsers do.
+
+  - "ascii"     nothing but ASCII
+  - "single"    one alphabet: `café`, `пример`; or Latin with Chinese
+  - "high"      Latin with Japanese or Korean, as people write there
+  - "moderate"  Latin with one other everyday alphabet, not Cyrillic or Greek
+  - "minimal"   any mix: `рaypal`
+  - "any"       characters that Unicode advises against in names
+*/
+enum Mixing {
+  Ascii = "ascii"
+  Single = "single"
+  High = "high"
+  Moderate = "moderate"
+  Minimal = "minimal"
+  Any = "any"
+
+  // Whether this is as safe as `limit`, or safer.
+  fn within(self, limit: Mixing) -> Bool {
+    place(self) <= place(limit)
+  }
+}
+
+private fn place(mixing: Mixing) -> Int {
+  match mixing {
+    Ascii -> 0
+    Single -> 1
+    High -> 2
+    Moderate -> 3
+    Minimal -> 4
+    Any -> 5
+  }
+}
+
+// ================================================================ the tables
+
+@inline
+private fn two(text: String, at: Int) -> Int {
+  text.byte(at) * 64 + text.byte(at + 1) - 3120
+}
+
+@inline
+private fn three(text: String, at: Int) -> Int {
+  text.byte(at) * 4096 + text.byte(at + 1) * 64 + text.byte(at + 2) - 199728
+}
+
+// The row of a character in SETS, times 2, plus 1 when names may have it.
+@inline
+private fn row_of(c: Int) -> Int {
+  if c >= 0x40000 {
+    return 0
+  }
+  let a = two(looks.INDEX, 2 * (c >> 9))
+  let b = two(looks.MIDDLE, 2 * (a * 32 + ((c >> 4) & 31)))
+  two(looks.LAST, 2 * (b * 16 + (c & 15)))
+}
+
+// The place of an alphabet in ALPHABETS.
+private fn number_of(name: String) -> Int {
+  looks.ALPHABETS.find(name) ?? 0
+}
+
+// ================================================================ how a text mixes them
+
+/*
+  How many characters of `items` each alphabet can write: one number for each of
+  `count` alphabets, then how many characters have an alphabet, then 1 when all
+  may be in names. `without` leaves out the characters of one alphabet; -1 for
+  none.
+*/
+private fn tally(items: List[Int], count: Int, without: Int) -> List[Int] {
+  var out: List[Int] = List.filled(count + 2, 0)
+  out[count + 1] = 1
+  for item in items {
+    let row = row_of(item & 0x1FFFFF)
+    if row & 1 == 0 {
+      out[count + 1] = 0
+    }
+    let set = three(looks.SETS, 3 * (row >> 1))
+    let many = set & 63
+    var skipped = many == 0
+    for i in 0..many {
+      skipped = skipped or two(looks.SCRIPTS, 2 * ((set >> 6) + i)) == without
+    }
+    if skipped {
+      continue
+    }
+    out[count] = out[count] + 1
+    for i in 0..many {
+      let script = two(looks.SCRIPTS, 2 * ((set >> 6) + i))
+      out[script] = out[script] + 1
+    }
+  }
+  out
+}
+
+// How a text mixes alphabets: `idna.mixing("рaypal")` is "minimal".
+fn mixing(text: String) -> Mixing {
+  mixing_of(prepared(text))
+}
+
+private fn mixing_of(items: List[Int]) -> Mixing {
+  let count = looks.ALPHABETS.len()
+  let all = tally(items, count, -1)
+  if all[count + 1] == 0 {
+    return Any
+  }
+  if is_ascii(items) {
+    return Ascii
+  }
+  if covered(all, 0, count, count) {
+    return Single
+  }
+
+  // Latin aside, what's left is Japanese, Korean, or Chinese with Bopomofo.
+  let latin = number_of("Latin")
+  let others = tally(items, count, latin)
+  let japanese = number_of("Japanese")
+  let bopomofo = number_of("with Bopomofo")
+  if covered(others, japanese, count, count) or covered(others, bopomofo, bopomofo + 1, count) {
+    return High
+  }
+  for i in 0..looks.RECOMMENDED {
+    if covered(others, i, i + 1, count) and i != number_of("Cyrillic") and i != number_of("Greek") {
+      return Moderate
+    }
+  }
+  Minimal
+}
+
+// Whether one of the alphabets `from` to `to` can write all the characters.
+private fn covered(tally: List[Int], from: Int, to: Int, count: Int) -> Bool {
+  for i in from..to {
+    if tally[i] == tally[count] {
+      return true
+    }
+  }
+  false
+}
+
+private fn is_ascii(items: List[Int]) -> Bool {
+  for item in items {
+    if item & 0x1FFFFF > 127 {
+      return false
+    }
+  }
+  true
+}
+
+/*
+  The alphabets of a text, in the order they come: ["Cyrillic", "Latin"] for
+  "рaypal". Digits and signs belong to all. A character that several alphabets
+  use counts for the one that is there already, or for the best known.
+*/
+fn alphabets(text: String) -> List[String] {
+  var out: List[Int] = []
+  for item in prepared(text) {
+    let set = three(looks.SETS, 3 * (row_of(item & 0x1FFFFF) >> 1))
+    var its: List[Int] = []
+    var there = false
+    for i in 0..set & 63 {
+      let script = two(looks.SCRIPTS, 2 * ((set >> 6) + i))
+      if script < looks.ALPHABETS.len() - 4 {
+        its.push(script)
+        there = there or out.contains(script)
+      }
+    }
+    if its.len() > 0 and not there {
+      its.sort()
+      out.push(its[0])
+    }
+  }
+  var names: List[String] = []
+  for script in out {
+    names.push(looks.ALPHABETS[script])
+  }
+  names
+}
+
+// ================================================================ what a text looks like
+
+// The characters that each one looks like (the "skeleton" of UTS #39).
+private fn bones(items: List[Int]) -> List[Int] {
+  var out: List[Int] = []
+  let parts = apart(items)
+  for item in parts {
+    // Of the letters a to z, only `m` looks like something else: `rn`.
+    let c = item & 0x1FFFFF
+    if c >= 97 and c <= 122 and c != 109 {
+      out.push(item)
+      continue
+    }
+    var low = 0
+    var high = looks.ALIKE_COUNT
+    while low < high {
+      let half = (low + high) / 2
+      if three(looks.ALIKE, 6 * half) < c {
+        low = half + 1
+      } else {
+        high = half
+      }
+    }
+    if low < looks.ALIKE_COUNT and three(looks.ALIKE, 6 * low) == c {
+      let what = three(looks.ALIKE, 6 * low + 3)
+      for i in 0..what & 31 {
+        out.push(known(three(looks.LIKENESS, 3 * ((what >> 5) + i))))
+      }
+    } else {
+      out.push(item)
+    }
+  }
+  apart(out)
+}
+
+/*
+  A text to compare, not to show: two texts that look alike have the same one.
+  "рaypal" gives "paypal", "rn" and "m" both give "rn". Capitals count as small
+  letters, as in names.
+*/
+fn skeleton(text: String) -> String {
+  let out = bones(prepared(text))
+  write(out, 0, out.len()).to_bytes().to_string() ?? ""
+}
+
+// Whether two names look alike and aren't the same one. Unicode has `0` look
+// like a capital `O`; a name has no capitals, so here it's an `o` too.
+fn looks_like(a: String, b: String) -> Bool {
+  let first = checks.of("browser").read(a).text
+  let second = checks.of("browser").read(b).text
+  first != second and skeleton(first).replace("O", "o") == skeleton(second).replace("O", "o")
+}
+
+// ================================================================ showing a name
+
+/*
+  A name to show to people: in its own letters where that is safe, and with
+  `xn--` where a label could pass for another. A name with a problem is shown in
+  ASCII as far as possible, and never fails.
+*/
+fn display(name: String) -> String {
+  display_when(name, is_safe)
+}
+
+/*
+  `display` with your own rule: it gets a label in its letters, and the last
+  label of the name (`ca`), and says whether to show these letters.
+*/
+fn display_when(name: String, safe: fn(String, String) -> Bool) -> String {
+  let browser = checks.of("browser")
+  let plain = browser.ascii(name)
+  let own = browser.read(name)
+  let ascii = plain.text.split(".")
+  let letters = own.text.split(".")
+  let mapped = browser.mapping_only(name).split(".")
+  var broken = List.filled(letters.len(), false)
+  for p in own.problems {
+    broken[p.label] = true
+  }
+
+  var out: List[String] = []
+  for i in 0..letters.len() {
+    // `xn--paypal-` isn't punycode of anything: it must not become `paypal`.
+    if broken[i] and mapped[i].starts_with("xn--") and is_ascii(as_they_are(mapped[i])) {
+      out.push(mapped[i])
+      continue
+    }
+    let shown = letters[i] != ascii[i] and not broken[i] and safe(letters[i], letters[letters.len() - 1])
+    out.push(shown ? letters[i] : ascii[i])
+  }
+  out.join(".")
+}
+
+/*
+  The rule of `display`, close to that of browsers: one alphabet, or Latin with
+  Chinese, Japanese or Korean, and not a word that looks as if it were ASCII
+  (`сахар` in Cyrillic could pass for `caxap`), unless the name ends in letters of
+  its own (`.рф`). `œ` and `æ` pass for nothing else.
+*/
+fn is_safe(label: String, last: String) -> Bool {
+  let items = as_they_are(label)
+  if not mixing_of(items).within("high") {
+    return false
+  }
+  if not is_ascii(as_they_are(last)) {
+    return true
+  }
+  var others: List[Int] = []
+  for item in items {
+    if item & 0x1FFFFF != 0x153 and item & 0x1FFFFF != 0xE6 {
+      others.push(item)
+    }
+  }
+  is_ascii(others) or not is_ascii(bones(others))
+}
