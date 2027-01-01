@@ -280,6 +280,7 @@ A program carries only the tables it uses. An empty one is 136 KB. With `to_asci
 
 ## Limits
 
+- **Bytes that aren't text**: a visitor's text (`req.body`) may hold some. A name with one is refused with `Invalid`.
 - **Unicode 18.** Characters that come later are refused until this package has them.
 - **IDNA2008's own list of letters** isn't checked: `☕.example` is right for UTS #46, for browsers, and here. Most registries refuse it. Go and Rust do the same as this package.
 - **`looks_like` compares letters, not pictures.** It uses Unicode's list, which knows single letters and a few pairs (`rn` and `m`). In names from right to left, it doesn't look at the order in which a screen shows them (Unicode's *bidiSkeleton*). And it doesn't find `cafe-montreal` in `cafe-montreal-support`.

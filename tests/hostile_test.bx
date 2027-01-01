@@ -3,6 +3,7 @@
   stop the program, and the time must grow with the size, not with its square.
 */
 
+import http
 import idna
 import names.{bootstring, codes}
 import tests.helping
@@ -139,4 +140,35 @@ fn test_punycode_stays_in_its_place() {
   let out = bootstring.write(items, 4, 0, 3)
   assert_eq(out[out.len() - 1], 1)
   assert_eq(bootstring.read(items, codes.ONE_TEXT, 2), [items[0], items[1], items[2], items[3], codes.UNREADABLE, 1])
+}
+
+// A name from a visitor may hold bytes that aren't text: refused, and nothing stops.
+fn test_bytes_that_are_not_text() {
+  for broken in [[195], [128], [255], [240, 159], [0xC3, 0x28], [0xED, 0xA0, 0x80]] {
+    let bad = http.bytes(Bytes.from_list(broken) ?? "".to_bytes(), "").body
+    for s in [bad, "abc " + bad, bad + " d", "é" + bad + "\"", "ABC-" + bad + "é"] {
+      match idna.to_ascii(s) {
+        ok(got) -> panic("taken: {got}")
+        err(e) -> assert(e.message != "")
+      }
+      let _ = idna.to_unicode(s) catch _ { "" }
+      let _ = idna.read(s)
+      let _ = idna.punycode(s) catch _ { "" }
+      let _ = idna.read_punycode(s) catch _ { "" }
+      let _ = idna.registrable(s) catch _ { "" }
+      let _ = idna.public_suffix("a." + s) catch _ { "" }
+      assert(not idna.same_site(s, "example.ca"))
+      let _ = idna.display(s)
+      let _ = idna.skeleton(s)
+      assert(not idna.looks_like(s, "example.ca"))
+    }
+  }
+  // Written longer than needed, and past the last character.
+  for broken in [[0xC0, 0xAE], [0xE0, 0x80, 0xAE], [0xF0, 0x80, 0x80, 0xAE], [0xF5, 0x80, 0x80, 0x80], [0xF4, 0x90, 0x80, 0x80]] {
+    let bad = http.bytes(Bytes.from_list(broken) ?? "".to_bytes(), "").body
+    match idna.to_ascii("a" + bad + "ca") {
+      ok(got) -> panic("taken: {got}")
+      err(_) -> {}
+    }
+  }
 }

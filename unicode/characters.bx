@@ -98,13 +98,25 @@ private fn read(text: String, i: Int) -> Int {
   if b < 0x80 {
     return b | (1 << 21)
   }
-  if b < 0xE0 {
-    return ((b & 31) << 6) | (text.byte(i + 1) & 63) | (2 << 21)
+  wide(text, i, b)
+}
+
+// One of more than a byte. A name from outside may hold bytes that are no letter: each is
+// U+FFFD then, which no name may have.
+private fn wide(text: String, i: Int, b: Int) -> Int {
+  let size = b < 0xC2 ? 1 : b < 0xE0 ? 2 : b < 0xF0 ? 3 : b < 0xF5 ? 4 : 1
+  var c = b & (0x7F >> size)
+  for k in 1..size {
+    if i + k >= text.len() or text.byte(i + k) & 0xC0 != 0x80 {
+      return 0xFFFD | (1 << 21)
+    }
+    c = (c << 6) | (text.byte(i + k) & 63)
   }
-  if b < 0xF0 {
-    return ((b & 15) << 12) | ((text.byte(i + 1) & 63) << 6) | (text.byte(i + 2) & 63) | (3 << 21)
+  let least = size == 2 ? 0x80 : size == 3 ? 0x800 : 0x10000
+  if size == 1 or c < least or c > 0x10FFFF or c >= 0xD800 and c < 0xE000 {
+    return 0xFFFD | (1 << 21)
   }
-  ((b & 7) << 18) | ((text.byte(i + 1) & 63) << 12) | ((text.byte(i + 2) & 63) << 6) | (text.byte(i + 3) & 63) | (4 << 21)
+  c | (size << 21)
 }
 
 // The characters as they are, with their kinds. For names that must not be
